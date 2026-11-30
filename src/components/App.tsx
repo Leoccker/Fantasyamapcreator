@@ -10,8 +10,9 @@ import { generateKingdoms } from '../core/kingdoms'
 import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveWorldEvent } from '../core/liveProtocol'
 import { radiusDefault, radiusMax, scaleRadius, sizeById, sizeOfWorld } from '../core/mapSize'
 import { measurePath, type MeasurePoint } from '../core/measure'
+import { generateAllRoutes } from '../core/routes'
 import { patchSettings } from '../core/settings'
-import { LIMITS, parseWorld, serializeWorld, type World } from '../core/world'
+import { LIMITS, parseWorld, ROUTE_KIND_NAMES, serializeWorld, type World } from '../core/world'
 import { DEFAULT_LAYERS, type Layers } from '../render/draw'
 import { renderPng } from '../render/renderer'
 import { BiomeLegend } from './BiomeLegend'
@@ -31,7 +32,7 @@ import { svgToLandMask } from './svgRaster'
 import { bootFromAutosave, browserStorage, useAutosave } from './useAutosave'
 import { useLiveSync } from './useLiveSync'
 import type { Tool } from './tools'
-import type { Focus } from './useMapInteraction'
+import type { Focus, RouteCommand } from './useMapInteraction'
 
 const PARAM_KEYS = Object.keys(LIMITS) as (keyof typeof LIMITS)[]
 
@@ -91,7 +92,7 @@ export function App() {
   const edited = useRef(initial.edited)
   const [layers, setLayers] = useState<Layers>(DEFAULT_LAYERS)
   const [tool, setTool] = useState<Tool>('navigate')
-  const [brush, setBrush] = useState<Brush>(() => ({ radius: radiusDefault(initial.world), strength: 0.5, biome: Biome.Forest, state: 0, marker: 'city' }))
+  const [brush, setBrush] = useState<Brush>(() => ({ radius: radiusDefault(initial.world), strength: 0.5, biome: Biome.Forest, state: 0, marker: 'city', routeKind: 'road' }))
   // Undo can remove the selected item, so the selection is checked against the current world on every render.
   const [rawSelection, setSelection] = useState<Sel | null>(null)
   const selection = itemExists(world, rawSelection) ? rawSelection : null
@@ -99,6 +100,8 @@ export function App() {
   const [livePulse, setLivePulse] = useState<LivePulse | null>(null)
   const [measure, setMeasure] = useState<{ points: MeasurePoint[]; cursor: MeasurePoint | null }>({ points: [], cursor: null })
   const [measureReset, setMeasureReset] = useState(0)
+  const [routePointCount, setRoutePointCount] = useState(0)
+  const [routeCommand, setRouteCommand] = useState<RouteCommand | null>(null)
   const kingdomVariant = useRef(0) // each "Gerar reinos" click gives a new layout
   const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
@@ -149,6 +152,7 @@ export function App() {
   const liveSync = useLiveSync({
     onRemoteWorld: applyRemoteWorld,
     onConflict: (msg) => say(msg, true),
+    getCurrentWorld: () => worldRef.current,
   })
 
   /** Replaces the map with a new one (generate/import): history belongs to the old map. */
@@ -194,6 +198,17 @@ export function App() {
     setSelection(null)
   }
 
+  /** Gera estradas entre cidades/capitais e rotas marítimas entre portos, preservando rotas manuais. */
+  function regenerateRoads() {
+    const next = generateAllRoutes(world)
+    if (next === world) {
+      say('Nenhuma rota gerada (adicione reinos, povoados ou portos).')
+      return
+    }
+    const autoCount = next.routes.filter((r) => r.auto).length
+    commit(next, autoCount ? `Rotas geradas (${autoCount}).` : 'Rotas automáticas removidas.')
+  }
+
   function chooseTool(t: Tool) {
     setTool(t)
     // The kingdom brush needs a kingdom to paint; default to the first one.
@@ -205,7 +220,10 @@ export function App() {
     setSelection(s)
     if (!s) return
     const it = findItem(world, s)
-    if (it) say(`Selecionado: ${'text' in it ? it.text : it.name}`)
+    if (it) {
+      const label = 'text' in it ? it.text : 'points' in it ? it.name || ROUTE_KIND_NAMES[it.kind] : it.name
+      say(`Selecionado: ${label}`)
+    }
     const at = center && itemCenter(world, s)
     if (at) setFocus((f) => ({ ...at, n: (f?.n ?? 0) + 1 }))
   }
@@ -329,7 +347,7 @@ export function App() {
   }
 
   const measuredPts = measure.cursor ? [...measure.points, measure.cursor] : measure.points
-  const measurement = measuredPts.length >= 2 ? measurePath(measuredPts, world.settings) : null
+  const measurement = measuredPts.length >= 2 ? measurePath(measuredPts, world.settings, layers.roads ? world.routes : undefined) : null
 
   return (
     <>
@@ -378,6 +396,7 @@ export function App() {
             // only Math.random in the app; it stays outside generate()
             onRandomSeed={() => regenerate({ ...form, seed: Math.random().toString(36).slice(2, 8) })}
             onGenerateKingdoms={regenerateKingdoms}
+            onGenerateRoads={regenerateRoads}
           />
         </Section>
         <Section id="tools" title="Ferramentas" defaultOpen>
@@ -397,6 +416,9 @@ export function App() {
               setMeasure({ points: [], cursor: null })
               setMeasureReset((n) => n + 1)
             }}
+            routePointCount={routePointCount}
+            onFinishRoute={() => setRouteCommand((c) => ({ type: 'finish', n: (c?.n ?? 0) + 1 }))}
+            onCancelRoute={() => setRouteCommand((c) => ({ type: 'cancel', n: (c?.n ?? 0) + 1 }))}
           />
         </Section>
         <Section id="places" title="Lugares" openWhen={selection}>
@@ -406,7 +428,7 @@ export function App() {
             onSelect={select}
             onPatch={(s, p) => commit(patchItem(world, s, p))}
             onDelete={(s) => {
-              commit(removeItem(world, s), s.type === 'state' ? 'Reino excluído.' : 'Removido.')
+              commit(removeItem(world, s), s.type === 'state' ? 'Reino excluído.' : s.type === 'route' ? 'Rota excluída.' : 'Removido.')
               setSelection(null)
             }}
             onAddState={() => {
@@ -440,6 +462,8 @@ export function App() {
         livePulse={livePulse}
         onMeasure={(points, cursor) => setMeasure({ points, cursor })}
         measureReset={measureReset}
+        onRouteDraft={setRoutePointCount}
+        routeCommand={routeCommand}
       />
     </>
   )

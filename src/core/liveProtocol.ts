@@ -1,6 +1,6 @@
 // Shared types and pure helpers for live synchronization between the MCP server and the browser editor.
 // Runs in both Node and browser with zero platform-specific imports.
-import type { River, State, World } from './world'
+import type { River, Route, State, World } from './world'
 
 export type LiveHighlight =
   | { kind: 'point'; x: number; y: number; label?: string }
@@ -72,8 +72,19 @@ function statesEqual(a: State[], b: State[]): boolean {
   return true
 }
 
+function routesEqual(a: Route[], b: Route[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.id !== y.id || x.kind !== y.kind || x.name !== y.name || x.auto !== y.auto || !numArrayEqual(x.points, y.points)) return false
+  }
+  return true
+}
+
 /**
- * Reuses identical typed-array, river, and state references from `prev` when deserializing an updated World.
+ * Reuses identical typed-array, river, state, and route references from `prev` when deserializing an updated World.
  * This prevents unnecessary Delaunay mesh rebuilds, offscreen canvas redraws, and camera resets on incremental syncs.
  */
 export function reuseUnchangedWorldData(prev: World | null, next: World): World {
@@ -86,6 +97,7 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
   const stateId = points === prev.points && typedEqual(prev.stateId, next.stateId) ? prev.stateId : next.stateId
   const rivers = points === prev.points && riversEqual(prev.rivers, next.rivers) ? prev.rivers : next.rivers
   const states = statesEqual(prev.states, next.states) ? prev.states : next.states
+  const routes = routesEqual(prev.routes, next.routes) ? prev.routes : next.routes
   if (
     points === next.points &&
     elevation === next.elevation &&
@@ -93,11 +105,12 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
     biomeOverride === next.biomeOverride &&
     stateId === next.stateId &&
     rivers === next.rivers &&
-    states === next.states
+    states === next.states &&
+    routes === next.routes
   ) {
     return next
   }
-  return { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states }
+  return { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states, routes }
 }
 
 /** Focal point of a visual highlight, used for optional camera centering. */
@@ -123,6 +136,7 @@ const REASON_LABELS: Record<string, string> = {
   manage_markers: 'IA atualizou marcadores.',
   manage_labels: 'IA atualizou rótulos.',
   manage_kingdoms: 'IA atualizou reinos.',
+  manage_routes: 'IA atualizou estradas e rotas.',
   update_settings: 'IA alterou configurações do mapa.',
   undo: 'IA desfez a última alteração.',
   redo: 'IA refez a alteração.',

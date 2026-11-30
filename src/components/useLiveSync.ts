@@ -5,6 +5,25 @@ import { serializeWorld, type World } from '../core/world'
 
 const STORAGE_KEY = 'fmc:mcp-live:v1'
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:4175'
+const DISCOVER_ENDPOINT = '/__mcp_live'
+const DISCOVER_INTERVAL_MS = 1500
+
+interface DiscoveryPayload {
+  running: boolean
+  url?: string
+  token?: string
+}
+
+async function probeLocalBridge(): Promise<DiscoveryPayload | null> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null
+  try {
+    const res = await fetch(DISCOVER_ENDPOINT, { cache: 'no-store' })
+    if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return null
+    return (await res.json()) as DiscoveryPayload
+  } catch {
+    return null
+  }
+}
 
 export type LiveConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error'
 
@@ -89,6 +108,8 @@ function persistConfig(cfg: StoredConfig): void {
 export interface UseLiveSyncOptions {
   onRemoteWorld(event: LiveWorldEvent, follow: boolean): void
   onConflict?(message: string): void
+  /** Mapa atualmente aberto na aba, enviado automaticamente quando o MCP conecta sem mapa carregado. */
+  getCurrentWorld?(): World
 }
 
 export interface LiveSyncBuffer {
@@ -137,11 +158,12 @@ function activityLabel(ev: LiveWorldEvent): string {
   return label ? `${ev.reason}: ${label}` : ev.reason
 }
 
-export function useLiveSync({ onRemoteWorld, onConflict }: UseLiveSyncOptions): LiveSyncController {
+export function useLiveSync({ onRemoteWorld, onConflict, getCurrentWorld }: UseLiveSyncOptions): LiveSyncController {
   const [initial] = useState(readInitialConfig)
   const [url, setUrl] = useState(initial.url)
   const [token, setToken] = useState(initial.token)
   const [active, setActive] = useState(initial.autoConnect)
+  const [manualDisconnect, setManualDisconnect] = useState(false)
   const [state, setState] = useState<LiveConnectionState>(initial.autoConnect ? 'connecting' : 'disconnected')
   const [paused, setPaused] = useState(false)
   const [autoFollow, setAutoFollowState] = useState(initial.autoFollow)
@@ -154,56 +176,13 @@ export function useLiveSync({ onRemoteWorld, onConflict }: UseLiveSyncOptions): 
   const bufRef = useRef<LiveSyncBuffer>({ rev: 0, paused: false, pendingRemote: null, queuedPush: null })
   const autoFollowRef = useRef(autoFollow)
   autoFollowRef.current = autoFollow
-  const callbacksRef = useRef({ onRemoteWorld, onConflict })
-  callbacksRef.current = { onRemoteWorld, onConflict }
+  const callbacksRef = useRef({ onRemoteWorld, onConflict, getCurrentWorld })
+  callbacksRef.current = { onRemoteWorld, onConflict, getCurrentWorld }
   const connRef = useRef({ active, url, token, state })
   connRef.current = { active, url, token, state }
 
   // Serialized push flag (queuedPush in bufRef keeps only the latest snapshot while a POST is in flight or paused).
   const pushingRef = useRef(false)
-
-  useEffect(() => {
-    if (!active || !url || !token || typeof EventSource === 'undefined') {
-      setState('disconnected')
-      return
-    }
-    const cleanUrl = url.replace(/\/+$/, '')
-    const streamUrl = `${cleanUrl}/events?token=${encodeURIComponent(token)}`
-    setState('connecting')
-    setError(null)
-
-    const es = new EventSource(streamUrl)
-
-    es.onopen = () => {
-      setState('connected')
-      setError(null)
-    }
-
-    es.addEventListener('world', (rawEvent) => {
-      try {
-        const ev = JSON.parse((rawEvent as MessageEvent<string>).data) as LiveWorldEvent
-        const outcome = receiveRemoteEvent(bufRef.current, ev, clientIdRef.current)
-        if (outcome === 'ignore') return
-        if (outcome === 'queued') {
-          setPendingCount((n) => n + 1)
-          return
-        }
-        setLastActivity(activityLabel(ev))
-        callbacksRef.current.onRemoteWorld(ev, autoFollowRef.current)
-      } catch {
-        setError('Evento recebido do MCP está corrompido.')
-      }
-    })
-
-    es.onerror = () => {
-      setState('error')
-      setError('Sem conexão com o servidor MCP (reconectando...).')
-    }
-
-    return () => {
-      es.close()
-    }
-  }, [active, url, token])
 
   const flushPush = useCallback(async () => {
     if (pushingRef.current) return
@@ -270,6 +249,7 @@ export function useLiveSync({ onRemoteWorld, onConflict }: UseLiveSyncOptions): 
       setError('Informe a URL e o token do servidor MCP.')
       return
     }
+    setManualDisconnect(false)
     setUrl(cleanUrl)
     setToken(cleanToken)
     bufRef.current.paused = false
@@ -283,7 +263,116 @@ export function useLiveSync({ onRemoteWorld, onConflict }: UseLiveSyncOptions): 
     persistConfig({ url: cleanUrl, token: cleanToken, autoConnect: true, autoFollow: autoFollowRef.current })
   }, [])
 
+  // Autodescoberta no mesmo origin (`/__mcp_live`): conecta abas já abertas no link padrão sem abrir outra aba.
+  useEffect(() => {
+    if (active || manualDisconnect || typeof window === 'undefined') return
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const check = async () => {
+      if (cancelled || (typeof document !== 'undefined' && document.hidden)) return
+      const info = await probeLocalBridge()
+      if (cancelled) return
+      if (info === null) {
+        // App servido estaticamente sem o middleware do Vite: interrompe o polling.
+        stopPolling()
+        return
+      }
+      if (info.running && info.url && info.token) {
+        stopPolling()
+        connect(info.url, info.token)
+      }
+    }
+
+    void check()
+    timer = setInterval(() => void check(), DISCOVER_INTERVAL_MS)
+    const onWake = () => void check()
+    window.addEventListener('focus', onWake)
+    document.addEventListener('visibilitychange', onWake)
+    return () => {
+      cancelled = true
+      stopPolling()
+      window.removeEventListener('focus', onWake)
+      document.removeEventListener('visibilitychange', onWake)
+    }
+  }, [active, manualDisconnect, connect])
+
+  useEffect(() => {
+    if (!active || !url || !token || typeof EventSource === 'undefined') {
+      setState('disconnected')
+      return
+    }
+    const cleanUrl = url.replace(/\/+$/, '')
+    const streamUrl = `${cleanUrl}/events?token=${encodeURIComponent(token)}`
+    setState('connecting')
+    setError(null)
+
+    let closed = false
+    const es = new EventSource(streamUrl)
+
+    es.onopen = () => {
+      connRef.current.state = 'connected'
+      setState('connected')
+      setError(null)
+    }
+
+    es.addEventListener('world', (rawEvent) => {
+      try {
+        const ev = JSON.parse((rawEvent as MessageEvent<string>).data) as LiveWorldEvent
+        // Sessão MCP recém-iniciada sem mapa: envia o mapa já aberto nesta aba para a IA editar direto.
+        if (ev.reason === 'sync' && ev.worldJson === null && !bufRef.current.paused) {
+          bufRef.current.rev = ev.rev
+          connRef.current.state = 'connected'
+          const current = callbacksRef.current.getCurrentWorld?.()
+          if (current && queueLocalPush(bufRef.current, current, 'browser_sync')) void flushPush()
+          return
+        }
+        const outcome = receiveRemoteEvent(bufRef.current, ev, clientIdRef.current)
+        if (outcome === 'ignore') return
+        if (outcome === 'queued') {
+          setPendingCount((n) => n + 1)
+          return
+        }
+        setLastActivity(activityLabel(ev))
+        callbacksRef.current.onRemoteWorld(ev, autoFollowRef.current)
+      } catch {
+        setError('Evento recebido do MCP está corrompido.')
+      }
+    })
+
+    es.onerror = () => {
+      connRef.current.state = 'error'
+      setState('error')
+      setError('Sem conexão com o servidor MCP (reconectando...).')
+      // Se o servidor MCP parou ou reiniciou com outro token, atualiza automaticamente sem precisar abrir outro link.
+      void probeLocalBridge().then((info) => {
+        if (closed || !info) return
+        if (!info.running) {
+          setActive(false)
+          setState('disconnected')
+          setError(null)
+          persistConfig({ url: cleanUrl, token: '', autoConnect: false, autoFollow: autoFollowRef.current })
+        } else if (info.url && info.token && (info.url.replace(/\/+$/, '') !== cleanUrl || info.token !== token)) {
+          connect(info.url, info.token)
+        }
+      })
+    }
+
+    return () => {
+      closed = true
+      es.close()
+    }
+  }, [active, url, token, connect, flushPush])
+
   const disconnect = useCallback(() => {
+    setManualDisconnect(true)
     setActive(false)
     setState('disconnected')
     bufRef.current.paused = false

@@ -8,8 +8,10 @@ import { createBrushOverlay } from '../render/brushOverlay'
 import type { Layers } from '../render/draw'
 import { createMeasureOverlay } from '../render/measureOverlay'
 import type { Renderer } from '../render/renderer'
+import { createRouteOverlay } from '../render/routeOverlay'
 import { centerOn, HOME, screenToWorld, transform, zoomAt, type View } from '../render/view'
 import { placeItem } from './gestures/place'
+import { createRouteDraft, type RouteDraft } from './gestures/route'
 import { startSelect } from './gestures/select'
 import { startStroke } from './gestures/stroke'
 import type { Gesture, GestureEnv } from './gestures/types'
@@ -20,6 +22,7 @@ export type ViewCommand = 'in' | 'out' | 'home'
 
 /** A request to center the view on a map point; a new `n` triggers it even for the same point. */
 export type Focus = { x: number; y: number; n: number }
+export type RouteCommand = { type: 'finish' | 'cancel'; n: number }
 
 export interface MapInteractionOptions {
   world: World
@@ -36,6 +39,10 @@ export interface MapInteractionOptions {
   onMeasure?(points: MeasurePoint[], cursor: MeasurePoint | null): void
   /** Incrementing this clears any active ruler path. */
   measureReset?: number
+  /** Chamado quando muda a quantidade de âncoras no rascunho da ferramenta de rotas. */
+  onRouteDraft?(pointCount: number): void
+  /** Comando disparado pelos botões Concluir/Cancelar do painel lateral. */
+  routeCommand?: RouteCommand | null
 }
 
 const WHEEL_ZOOM = 0.0015 // zoom per wheel pixel
@@ -56,15 +63,19 @@ const KEY_PANS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRig
 export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>, rendererRef: RefObject<Renderer | null>, opts: MapInteractionOptions) {
   const [brushOverlay] = useState(createBrushOverlay)
   const [measureOverlay] = useState(createMeasureOverlay)
+  const [routeOverlay] = useState(createRouteOverlay)
   const live = useRef(opts)
   live.current = opts
   const view = useRef<View>(HOME)
   const measureRef = useRef<{ points: MeasurePoint[]; cursor: MeasurePoint | null; locked: boolean }>({ points: [], cursor: null, locked: false })
+  const routeDraftRef = useRef<RouteDraft | null>(null)
+  const lastRouteCount = useRef(0)
 
   const syncMeasure = useCallback(
     (points: MeasurePoint[], cursor: MeasurePoint | null, locked: boolean) => {
       measureRef.current = { points, cursor, locked }
-      measureOverlay.setState(points.length ? { points: [...points], cursor, settings: live.current.world.settings } : null)
+      const routes = live.current.layers.roads ? live.current.world.routes : undefined
+      measureOverlay.setState(points.length ? { points: [...points], cursor, settings: live.current.world.settings, routes } : null)
       live.current.onMeasure?.([...points], cursor)
       rendererRef.current?.draw(view.current)
     },
@@ -101,6 +112,19 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
 
   useEffect(() => rendererRef.current?.addOverlay(brushOverlay.overlay), [rendererRef, brushOverlay])
   useEffect(() => rendererRef.current?.addOverlay(measureOverlay.overlay), [rendererRef, measureOverlay])
+  useEffect(() => rendererRef.current?.addOverlay(routeOverlay.overlay), [rendererRef, routeOverlay])
+
+  // Limpa o rascunho de rota ao trocar de ferramenta, tipo de rota ou mapa.
+  useEffect(() => {
+    routeDraftRef.current?.cancel()
+  }, [opts.tool, opts.brush.routeKind, opts.world.points])
+
+  // Executa Concluir/Cancelar disparado pelo painel lateral.
+  useEffect(() => {
+    if (!opts.routeCommand) return
+    if (opts.routeCommand.type === 'finish') routeDraftRef.current?.finish()
+    else routeDraftRef.current?.cancel()
+  }, [opts.routeCommand])
 
   // Clear ruler when leaving the ruler tool or when "Limpar medição" is clicked.
   useEffect(() => {
@@ -109,13 +133,14 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     }
   }, [opts.tool, opts.measureReset, syncMeasure])
 
-  // Refresh the on-canvas ruler callout if scale or grid settings change while a ruler line is visible.
+  // Refresh the on-canvas ruler callout if scale, grid, or routes change while a ruler line is visible.
   useEffect(() => {
     const m = measureRef.current
     if (!m.points.length) return
-    measureOverlay.setState({ points: [...m.points], cursor: m.cursor, settings: opts.world.settings })
+    const routes = opts.layers.roads ? opts.world.routes : undefined
+    measureOverlay.setState({ points: [...m.points], cursor: m.cursor, settings: opts.world.settings, routes })
     rendererRef.current?.draw(view.current)
-  }, [opts.world.settings, measureOverlay, rendererRef])
+  }, [opts.world.settings, opts.world.routes, opts.layers.roads, measureOverlay, rendererRef])
 
   const { focus } = opts
   useEffect(() => {
@@ -161,6 +186,16 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         return 1 / transform(view.current, world.width, world.height, pad, canvas.clientWidth, canvas.clientHeight).s
       },
     }
+
+    const routeDraft = createRouteDraft(env, (state, count) => {
+      routeOverlay.setState(state)
+      if (count !== lastRouteCount.current) {
+        lastRouteCount.current = count
+        live.current.onRouteDraft?.(count)
+      }
+      redraw()
+    })
+    routeDraftRef.current = routeDraft
 
     /** Updates the brush circle and mouse cursor for the current state, then repaints. */
     const refresh = (e: PointerEvent | null) => {
@@ -224,12 +259,19 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else if (def.kind === 'measure' && e.button === 2 && !space) {
         syncMeasure([], null, false)
         return
+      } else if (def.kind === 'route' && e.button === 2 && !space) {
+        routeDraft.cancel()
+        return
       } else if (e.button === 0 || (e.button === 2 && !space && shrinks(e))) {
         const [x, y] = toWorld(e)
         shrinking = shrinks(e)
         if (def.kind === 'stroke') gesture = startStroke(env, def.brush, x, y, shrinking)
         else if (def.kind === 'select') gesture = startSelect(env, x, y)
         else if (def.kind === 'measure') gesture = startMeasure(x, y)
+        else if (def.kind === 'route') {
+          const { px, py } = local(e)
+          routeDraft.click(x, y, px, py)
+        }
         // A click on the frame margin or beside the sheet must not create an item off the map.
         else if (def.kind === 'place' && x >= 0 && y >= 0 && x <= live.current.world.width && y <= live.current.world.height)
           placeItem(env, def.place, x, y)
@@ -249,6 +291,9 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else if (toolDef(live.current.tool).kind === 'measure' && measureRef.current.points.length > 0 && !measureRef.current.locked) {
         const [x, y] = toWorld(e)
         syncMeasure(measureRef.current.points, { x, y }, false)
+      } else if (toolDef(live.current.tool).kind === 'route') {
+        const [x, y] = toWorld(e)
+        routeDraft.hover(x, y)
       }
       refresh(e)
     }
@@ -266,6 +311,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       if (toolDef(live.current.tool).kind === 'measure' && measureRef.current.points.length > 0 && !measureRef.current.locked) {
         syncMeasure(measureRef.current.points, null, false)
       }
+      if (toolDef(live.current.tool).kind === 'route') routeDraft.leave()
       refresh(null)
     }
 
@@ -294,11 +340,16 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       else if (e.key === 'Escape') {
         endGesture(false)
         if (tool === 'measure') syncMeasure([], null, false)
+        if (tool === 'route') routeDraft.cancel()
+      } else if (e.key === 'Enter' && tool === 'route' && routeDraft.hasPoints()) {
+        routeDraft.finish()
+      } else if (e.key === 'Backspace' && tool === 'route' && routeDraft.hasPoints()) {
+        routeDraft.popPoint()
       } else if (e.key === 'Backspace' && tool === 'measure' && measureRef.current.points.length > 0) {
         const next = measureRef.current.points.slice(0, -1)
         syncMeasure(next, next.length ? measureRef.current.cursor : null, false)
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && selection.type !== 'state') {
-        live.current.onCommit(removeItem(world, selection), 'Removido.')
+        live.current.onCommit(removeItem(world, selection), selection.type === 'route' ? 'Rota excluída.' : 'Removido.')
         live.current.onSelect(null)
       } else return
       e.preventDefault()
@@ -322,8 +373,10 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     return () => {
       for (const [t, type, fn] of listeners) t.removeEventListener(type, fn)
       endGesture(false)
+      routeDraft.cancel()
+      routeDraftRef.current = null
     }
-  }, [canvasRef, rendererRef, brushOverlay, syncMeasure, zoomBy, step])
+  }, [canvasRef, rendererRef, brushOverlay, routeOverlay, syncMeasure, zoomBy, step])
 
   /** For the on-map zoom buttons: the same steps as the keys, then a repaint. */
   return {

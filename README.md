@@ -1,12 +1,13 @@
 # Fantasy Map Creator
 
-Editor web para criar mapas de fantasia no estilo pergaminho: tinta marrom sobre papel bege, biomas em aquarela, montanhas e florestas desenhadas, rios, reinos com fronteiras tracejadas, cidades e rótulos.
+Editor web para criar mapas de fantasia no estilo pergaminho: tinta marrom sobre papel bege, biomas em aquarela, montanhas e florestas desenhadas, rios, reinos com fronteiras tracejadas, estradas com pontes, rotas marítimas, cidades e rótulos.
 
 ## Funcionalidades
 
 - **Geração procedural** de continentes e ilhas (malha de Voronoi + ruído), com tamanho do mapa, quantidade de água e semente configuráveis.
 - **Pincéis** para esculpir terreno e pintar biomas.
 - **Reinos** gerados automaticamente ou editados à mão, com cores e fronteiras.
+- **Estradas e rotas marítimas**: geração automática entre cidades, capitais e portos (com pontes sobre rios) ou traçado manual pelo menor custo.
 - **Lugares**: marcadores (cidades, castelos, masmorras…), ícones próprios e rótulos com notas.
 - **Camadas** liga/desliga, grade, escala, rosa dos ventos e moldura.
 - **Importar SVG** como contorno da terra.

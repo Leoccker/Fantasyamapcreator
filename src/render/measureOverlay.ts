@@ -1,6 +1,7 @@
 // Live ruler overlay drawn over the map: polyline, waypoints, and a compact distance/travel-time callout.
-import { formatDistanceKm, formatGridCells, formatTravelDays, measurePath, type MeasurePoint } from '../core/measure'
+import { formatDistanceKm, formatGridCells, formatTravelDays, measurePath, type MeasurePoint, type MeasureResult } from '../core/measure'
 import type { MapSettings } from '../core/settings'
+import type { Route } from '../core/world'
 import { INK, PAPER } from './palette'
 import type { Overlay } from './renderer'
 
@@ -9,6 +10,7 @@ export interface MeasureOverlayState {
   /** Live cursor position while actively plotting the next segment, or null when locked. */
   cursor: MeasurePoint | null
   settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>
+  routes?: readonly Route[]
 }
 
 export interface MeasureOverlay {
@@ -20,6 +22,7 @@ const ACCENT = '#9c2f1f'
 
 export function createMeasureOverlay(): MeasureOverlay {
   let state: MeasureOverlayState | null = null
+  let cached: MeasureResult | null = null
 
   const overlay: Overlay = (ctx) => {
     if (!state || state.points.length === 0) return
@@ -73,10 +76,11 @@ export function createMeasureOverlay(): MeasureOverlay {
     }
 
     // Floating callout near the final point once there is a segment
-    if (pts.length >= 2) {
-      const m = measurePath(pts, state.settings)
+    if (pts.length >= 2 && cached) {
+      const m = cached
       const end = pts[pts.length - 1]
-      const line1 = `${formatDistanceKm(m.km)} · ${formatGridCells(m.cells, m.gridType)}`
+      const roadTag = m.roadFraction > 0.05 ? ' · estrada' : ''
+      const line1 = `${formatDistanceKm(m.km)} · ${formatGridCells(m.cells, m.gridType)}${roadTag}`
       const line2 = `Pé: ${formatTravelDays(m.days.foot)} · Cavalo: ${formatTravelDays(m.days.horse)} · Barco: ${formatTravelDays(m.days.ship)}`
       const fontSize = 12 * px
       const padX = 8 * px
@@ -108,6 +112,12 @@ export function createMeasureOverlay(): MeasureOverlay {
     overlay,
     setState(s) {
       state = s
+      if (!s || s.points.length === 0) {
+        cached = null
+        return
+      }
+      const pts = s.cursor ? [...s.points, s.cursor] : s.points
+      cached = pts.length >= 2 ? measurePath(pts, s.settings, s.routes) : null
     },
   }
 }

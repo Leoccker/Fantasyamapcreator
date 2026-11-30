@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from './generate'
-import { addMarker } from './items'
+import { addMarker, addRoute } from './items'
 import { describeLiveReason, highlightCenter, reuseUnchangedWorldData } from './liveProtocol'
 import { parseWorld, serializeWorld } from './world'
 
@@ -21,7 +21,13 @@ describe('liveProtocol', () => {
     expect(merged.stateId).toBe(base.stateId)
     expect(merged.rivers).toBe(base.rivers)
     expect(merged.states).toBe(base.states)
+    expect(merged.routes).toBe(base.routes)
     expect(merged.markers.length).toBe(base.markers.length + 1)
+
+    const [withRoute] = addRoute(base, 'road', [50, 50, 150, 100])!
+    const mergedRoute = reuseUnchangedWorldData(base, parseWorld(serializeWorld(withRoute)))
+    expect(mergedRoute.routes).not.toBe(base.routes)
+    expect(mergedRoute.routes.length).toBe(1)
   })
 
   it('replaces changed arrays while still keeping unchanged points when terrain changes', () => {
@@ -50,6 +56,7 @@ describe('liveProtocol', () => {
     ).toEqual({ x: 50, y: 20 })
 
     expect(describeLiveReason('manage_markers', { kind: 'point', x: 0, y: 0, label: 'Porto Sul' })).toContain('Porto Sul')
+    expect(describeLiveReason('manage_routes')).toContain('estradas e rotas')
     expect(describeLiveReason('generate_world')).toContain('novo mapa')
   })
 })

@@ -4,7 +4,7 @@ import type { Brush } from '../core/brush'
 import { ICON_LIMITS, type CustomIcon } from '../core/icons'
 import { RADIUS_MIN } from '../core/mapSize'
 import { formatDistanceKm, formatGridCells, formatTravelDays, TRAVEL_SPEEDS_KM_PER_DAY, type MeasureResult } from '../core/measure'
-import type { State } from '../core/world'
+import { ROUTE_KIND_NAMES, ROUTE_KINDS, type RouteKind, type State } from '../core/world'
 import { IconPicker } from './IconPicker'
 import { toolDef, TOOLS, type Tool } from './tools'
 
@@ -22,6 +22,9 @@ interface Props {
   measurement: MeasureResult | null
   measurePointCount: number
   onClearMeasure(): void
+  routePointCount: number
+  onFinishRoute(): void
+  onCancelRoute(): void
 }
 
 export function ToolPanel({
@@ -37,10 +40,14 @@ export function ToolPanel({
   measurement,
   measurePointCount,
   onClearMeasure,
+  routePointCount,
+  onFinishRoute,
+  onCancelRoute,
 }: Props) {
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
+  const routeKindRef = useRef<HTMLSelectElement>(null)
   const full = icons.length >= ICON_LIMITS.count
   const uploaded = icons.find((i) => i.id === brush.icon)
   return (
@@ -69,6 +76,9 @@ export function ToolPanel({
             </dl>
           ) : (
             <p className="hint">Clique em pontos do mapa ou arraste para medir distâncias e tempos de viagem.</p>
+          )}
+          {measurement && measurement.roadFraction > 0.05 && (
+            <p className="hint">Trecho em estrada ({Math.round(measurement.roadFraction * 100)}%): tempo a pé e a cavalo reduzido em 40%.</p>
           )}
           {measurePointCount > 0 && (
             <button type="button" onClick={onClearMeasure}>
@@ -120,6 +130,50 @@ export function ToolPanel({
             </select>
           </label>
           <p className="hint">Botão direito ou Shift: tira células do reino (vão para o vizinho).</p>
+        </>
+      )}
+      {controls.includes('route') && (
+        <>
+          <label>
+            Tipo de rota
+            <select
+              ref={routeKindRef}
+              value={brush.routeKind ?? 'road'}
+              onChange={(e) => onBrush({ ...brush, routeKind: e.target.value as RouteKind })}
+            >
+              {ROUTE_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {ROUTE_KIND_NAMES[k]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {routePointCount > 0 && (
+            <div className="row">
+              <button
+                type="button"
+                disabled={routePointCount < 2}
+                onClick={() => {
+                  onFinishRoute()
+                  routeKindRef.current?.focus()
+                }}
+              >
+                Concluir rota
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCancelRoute()
+                  routeKindRef.current?.focus()
+                }}
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
+          <p className="hint">
+            Clique em pontos do mapa para traçar pelo menor custo (encaixa em marcadores). Enter ou duplo clique conclui; Backspace desfaz o último ponto; Esc ou botão direito cancela.
+          </p>
         </>
       )}
       {controls.includes('marker') && (

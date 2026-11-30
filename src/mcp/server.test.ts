@@ -30,7 +30,7 @@ describe('MCP server end-to-end', () => {
     return { client, server, session, liveBridge }
   }
 
-  it('exposes all 15 tools and runs a full worldbuilding workflow', async () => {
+  it('exposes all 16 tools and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -46,6 +46,7 @@ describe('MCP server end-to-end', () => {
       'manage_kingdoms',
       'manage_labels',
       'manage_markers',
+      'manage_routes',
       'regenerate_kingdoms',
       'render_preview',
       'sample_point',
@@ -324,5 +325,86 @@ describe('MCP server end-to-end', () => {
     expect(removed.changed).toBe(true)
     expect(session.world!.states.some((s) => s.id === st.id)).toBe(false)
     expect(session.world!.stateId.some((id) => id === st.id)).toBe(false)
+  })
+
+  it('supports manage_routes generate, add (fromId/toId and points), list, remove and inspect_world count', async () => {
+    const { client, session } = await setupClient()
+    await client.callTool({ name: 'generate_world', arguments: { seed: 'mcp-routes', size: 'small', continents: 2, waterPct: 50, kingdoms: 3 } })
+
+    // generate_world não cria rotas automaticamente
+    const before = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
+    expect(before.summary.routes.total).toBe(0)
+
+    // generate automático só terrestre (scope: 'land')
+    const gen = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'generate', scope: 'land' } }))
+    expect(gen.ok).toBe(true)
+    expect(gen.total).toBeGreaterThan(0)
+    expect(gen.ids.length).toBe(gen.total)
+
+    // scope: 'sea' sem portos não deve devolver ids das estradas terrestres
+    const genSeaEmpty = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'generate', scope: 'sea' } }))
+    expect(genSeaEmpty.ids).toEqual([])
+
+    // add entre dois marcadores do mesmo reino
+    const st = session.world!.states[0]
+    const cap = session.world!.markers.find((m) => m.id === st.capital)!
+    const other = session.world!.markers.find((m) => m.id !== cap.id)!
+    const added = parseTextContent(
+      await client.callTool({
+        name: 'manage_routes',
+        arguments: { action: 'add', kind: 'trail', name: 'Atalho do Rei', fromId: cap.id, toId: other.id },
+      }),
+    )
+    expect(added.ok).toBe(true)
+    expect(added.route.name).toBe('Atalho do Rei')
+    expect(added.route.kind).toBe('trail')
+
+    // add por points com snapToTerrain: true e false
+    const byPointsSnapped = parseTextContent(
+      await client.callTool({
+        name: 'manage_routes',
+        arguments: {
+          action: 'add',
+          kind: 'road',
+          name: 'Estrada por Pontos',
+          points: [
+            { x: cap.x, y: cap.y },
+            { x: other.x, y: other.y },
+          ],
+          snapToTerrain: true,
+        },
+      }),
+    )
+    expect(byPointsSnapped.ok).toBe(true)
+    expect(byPointsSnapped.route.points.length).toBeGreaterThanOrEqual(4)
+
+    const byPointsDirect = parseTextContent(
+      await client.callTool({
+        name: 'manage_routes',
+        arguments: {
+          action: 'add',
+          kind: 'sea',
+          points: [
+            { x: 10, y: 10 },
+            { x: 40, y: 25 },
+          ],
+          snapToTerrain: false,
+        },
+      }),
+    )
+    expect(byPointsDirect.ok).toBe(true)
+    expect(byPointsDirect.route.points).toEqual([10, 10, 40, 25])
+
+    // list e inspect_world refletem a contagem
+    const listed = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'list' } }))
+    expect(listed.total).toBe(gen.total + 3)
+    const after = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
+    expect(after.summary.routes.total).toBe(gen.total + 3)
+
+    // remove
+    const rem = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'remove', id: added.id } }))
+    expect(rem.ok).toBe(true)
+    expect(rem.changed).toBe(true)
+    expect(session.world!.routes.some((r) => r.id === added.id)).toBe(false)
   })
 })

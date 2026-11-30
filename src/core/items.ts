@@ -6,20 +6,24 @@ import { iconDef, isIconSrc, ICON_LIMITS, type CustomIcon } from './icons'
 import { getMesh } from './mesh'
 import { makeNamer, NAME_CULTURES, type NameCulture, type NameKind } from './names'
 import { rngFor } from './rng'
+import { pointToPolylineDistSq, routeMidpoint } from './routes'
 import {
   LABEL_STYLES,
   POINT_DECIMALS,
   round,
+  ROUTE_KINDS,
   TEXT_LIMITS,
   type Label,
   type LabelStyle,
   type Marker,
   type MarkerKind,
+  type Route,
+  type RouteKind,
   type State,
   type World,
 } from './world'
 
-export type Sel = { type: 'state' | 'marker' | 'label'; id: number }
+export type Sel = { type: 'state' | 'marker' | 'label' | 'route'; id: number }
 
 /** Marker icon size in map units. */
 export const MARKER_SIZE = 12
@@ -29,18 +33,23 @@ export const sameSel = (a: Sel | null | undefined, b: Sel) => a?.type === b.type
 export const selKey = (s: Sel) => `${s.type}-${s.id}`
 
 /** The item a selection points at, or undefined if it no longer exists (e.g. after undo). */
-export function findItem(w: World, sel: Sel): State | Marker | Label | undefined {
-  const list: (State | Marker | Label)[] = sel.type === 'marker' ? w.markers : sel.type === 'label' ? w.labels : w.states
+export function findItem(w: World, sel: Sel): State | Marker | Label | Route | undefined {
+  const list: (State | Marker | Label | Route)[] =
+    sel.type === 'marker' ? w.markers : sel.type === 'label' ? w.labels : sel.type === 'route' ? w.routes : w.states
   return list.find((it) => it.id === sel.id)
 }
 
 export const itemExists = (w: World, sel: Sel | null): sel is Sel => sel !== null && findItem(w, sel) !== undefined
 
-/** Where to look for an item: a marker/label's position, a kingdom's capital or middle. */
+/** Where to look for an item: a marker/label's position, a route's midpoint, or a kingdom's capital/middle. */
 export function itemCenter(w: World, sel: Sel): { x: number; y: number } | null {
   if (sel.type === 'state') {
     const c = stateCenter(w, sel.id)
     return c && { x: c[0], y: c[1] }
+  }
+  if (sel.type === 'route') {
+    const r = w.routes.find((x) => x.id === sel.id)
+    return r ? routeMidpoint(r.points) : null
   }
   const it = findItem(w, sel) as Marker | Label | undefined
   return it ? { x: it.x, y: it.y } : null
@@ -131,6 +140,27 @@ export function addLabel(w: World, x: number, y: number): [World, Sel] {
   return [{ ...w, labels: [...w.labels, l], nextId: id + 1 }, { type: 'label', id }]
 }
 
+/** Adiciona uma estrada, trilha ou rota marítima manual. Retorna null se houver menos de 2 pontos válidos ou atingir o limite. */
+export function addRoute(w: World, kind: RouteKind, rawPoints: readonly number[], name?: string): [World, Sel] | null {
+  if (!ROUTE_KINDS.includes(kind) || w.routes.length >= TEXT_LIMITS.routes || rawPoints.length < 4 || rawPoints.length % 2 !== 0) {
+    return null
+  }
+  const pts: number[] = []
+  for (let i = 0; i < rawPoints.length && pts.length < TEXT_LIMITS.routePoints * 2; i += 2) {
+    const rx = rawPoints[i]
+    const ry = rawPoints[i + 1]
+    if (!Number.isFinite(rx) || !Number.isFinite(ry)) return null
+    const { x, y } = onMap(w, rx, ry)
+    if (pts.length >= 2 && pts[pts.length - 2] === x && pts[pts.length - 1] === y) continue
+    pts.push(x, y)
+  }
+  if (pts.length < 4) return null
+  const id = w.nextId
+  const cleanName = name?.trim().slice(0, TEXT_LIMITS.name)
+  const route: Route = { id, kind, points: pts, ...(cleanName ? { name: cleanName } : {}) }
+  return [{ ...w, routes: [...w.routes, route], nextId: id + 1 }, { type: 'route', id }]
+}
+
 /** A new, empty kingdom to paint with the kingdom brush. */
 export function addState(w: World): [World, Sel] {
   const id = Math.max(0, ...w.states.map((s) => s.id)) + 1
@@ -171,7 +201,7 @@ export function rerollStateNames(w: World, stateId: number, salt = 0): World {
 
 /** For markers, `icon: 0` means "back to the kind's own icon". */
 export type Patch = Partial<
-  Pick<Marker, 'name' | 'notes' | 'kind' | 'x' | 'y'> & { icon: number } & Pick<Label, 'text' | 'size' | 'rotation' | 'style' | 'curve'> &
+  Pick<Marker, 'name' | 'notes' | 'kind' | 'x' | 'y'> & { icon: number; routeKind: RouteKind } & Pick<Label, 'text' | 'size' | 'rotation' | 'style' | 'curve'> &
     Pick<State, 'color' | 'capital' | 'culture'>
 >
 
@@ -189,6 +219,7 @@ function normalize(w: World, p: Patch): Patch {
   if (p.text !== undefined) n.text = p.text.slice(0, TEXT_LIMITS.label)
   if (p.color !== undefined) n.color = p.color.toLowerCase() // parseWorld only accepts lowercase
   if (p.culture !== undefined && !NAME_CULTURES.includes(p.culture)) delete n.culture
+  if (p.routeKind !== undefined && !ROUTE_KINDS.includes(p.routeKind)) delete n.routeKind
   return n
 }
 
@@ -230,6 +261,18 @@ export function patchItem(w: World, sel: Sel, patch: Patch): World {
     const labels = update(w.labels, sel.id, p, ['text', 'size', 'rotation', 'style', 'curve', 'x', 'y'])
     return labels === w.labels ? w : { ...w, labels: labels.map((l) => (l.id === sel.id ? cleanLabel(l) : l)) }
   }
+  if (sel.type === 'route') {
+    const old = w.routes.find((r) => r.id === sel.id)
+    if (!old) return w
+    const nextKind = p.routeKind ?? old.kind
+    const rawName = p.name !== undefined ? p.name.trim() : undefined
+    const nextName = rawName === undefined ? old.name : rawName || undefined
+    if (nextKind === old.kind && nextName === old.name) return w
+    const updated: Route = withoutAuto({ ...old, kind: nextKind })
+    if (nextName === undefined) delete updated.name
+    else updated.name = nextName
+    return { ...w, routes: w.routes.map((r) => (r === old ? updated : r)) }
+  }
   if (p.capital !== undefined && p.capital !== null && !w.markers.some((m) => m.id === p.capital)) delete p.capital
   const states = update(w.states, sel.id, p, ['name', 'color', 'capital', 'culture'])
   return states === w.states ? w : { ...w, states }
@@ -246,6 +289,7 @@ export function removeItem(w: World, sel: Sel): World {
     return { ...w, states: w.states.filter((s) => s.id !== sel.id), stateId }
   }
   if (sel.type === 'label') return { ...w, labels: w.labels.filter((l) => l.id !== sel.id) }
+  if (sel.type === 'route') return { ...w, routes: w.routes.filter((r) => r.id !== sel.id) }
   const states = w.states.map((s) => (s.capital === sel.id ? { ...s, capital: null } : s))
   return { ...w, markers: w.markers.filter((m) => m.id !== sel.id), states }
 }
@@ -254,7 +298,13 @@ export function removeItem(w: World, sel: Sel): World {
  * What is under (x, y): markers first (top-most), then labels (rotated box or curved arc; width estimated from
  * the text, no canvas needed), then the kingdom of the cell. `slop` widens the hit area, in map units.
  */
-export function hitTest(w: World, x: number, y: number, slop: number, shown = { markers: true, labels: true }): Sel | null {
+export function hitTest(
+  w: World,
+  x: number,
+  y: number,
+  slop: number,
+  shown: { markers: boolean; labels: boolean; roads?: boolean; seaRoutes?: boolean } = { markers: true, labels: true, roads: true, seaRoutes: true },
+): Sel | null {
   for (let k = shown.markers ? w.markers.length - 1 : -1; k >= 0; k--) {
     const m = w.markers[k]
     if (Math.hypot(m.x - x, m.y - y) <= MARKER_SIZE * 0.7 + slop) return { type: 'marker', id: m.id }
@@ -282,6 +332,13 @@ export function hitTest(w: World, x: number, y: number, slop: number, shown = { 
       }
     }
   }
+  const routeSlopSq = (4 + slop) ** 2
+  for (let k = w.routes.length - 1; k >= 0; k--) {
+    const r = w.routes[k]
+    const visible = r.kind === 'sea' ? shown.seaRoutes !== false : shown.roads !== false
+    if (!visible) continue
+    if (pointToPolylineDistSq(r.points, x, y) <= routeSlopSq) return { type: 'route', id: r.id }
+  }
   const s = w.stateId[getMesh(w).delaunay.find(x, y)]
   return s && w.states.some((st) => st.id === s) ? { type: 'state', id: s } : null
 }
@@ -292,6 +349,7 @@ export function hasHandEdits(w: World): boolean {
     w.biomeOverride.some((b) => b !== NO_BIOME) ||
     w.states.some((s) => !s.auto) ||
     w.markers.some((m) => !m.auto) ||
-    w.labels.some((l) => !l.auto)
+    w.labels.some((l) => !l.auto) ||
+    w.routes.some((r) => !r.auto)
   )
 }

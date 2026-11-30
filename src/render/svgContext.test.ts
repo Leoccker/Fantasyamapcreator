@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { generate } from '../core/generate'
-import { addLabel, addMarker, patchItem } from '../core/items'
+import { addLabel, addMarker, addRoute, patchItem } from '../core/items'
+import { generateRoads } from '../core/routes'
 import { PathData } from './path'
+import { ROAD_INK, SEA_ROUTE_INK } from './palette'
 import { asCanvas, esc, SvgContext } from './svgContext'
 
 // Node has no Path2D; the recorder only needs it to exist (it reads paths back through makePath).
@@ -92,5 +94,47 @@ describe('gravador SVG', () => {
     expect(tags(out, /<g /g)).toBe(tags(out, /<\/g>/g))
     expect(out).toContain('font-style="italic"')
     expect(out).toContain('rotate(')
+  })
+
+  it('inclui traços de estradas, trilhas, rotas marítimas, pontes e seleção com camadas ligadas e omite quando desligadas', async () => {
+    const { DEFAULT_LAYERS } = await import('./draw')
+    const { drawAnnotations } = await import('./decor')
+    let w = generateRoads(generate({ seed: 'svg-rotas', width: 600, height: 400, continents: 2, waterPct: 50, cellCount: 1500, kingdoms: 3 }))
+    w = addRoute(w, 'sea', [20, 20, 80, 40, 140, 30])![0]
+    // Adiciona uma trilha cruzando o rio mais longo para exercitar trilha + ponte + seleção no SVG.
+    const rv = [...w.rivers].sort((a, b) => b.cells.length - a.cells.length)[0]
+    const mid = Math.max(1, Math.floor(rv.cells.length / 2))
+    const [c0, c1] = [rv.cells[mid - 1], rv.cells[mid]]
+    const mx = (w.points[2 * c0] + w.points[2 * c1]) / 2
+    const my = (w.points[2 * c0 + 1] + w.points[2 * c1 + 1]) / 2
+    const dx = w.points[2 * c1] - w.points[2 * c0]
+    const dy = w.points[2 * c1 + 1] - w.points[2 * c0 + 1]
+    const len = Math.hypot(dx, dy) || 1
+    const [withTrail, trailSel] = addRoute(w, 'trail', [mx - (dy / len) * 20, my + (dx / len) * 20, mx + (dy / len) * 20, my - (dx / len) * 20])!
+    w = withTrail
+
+    const on = new SvgContext(2)
+    drawAnnotations(asCanvas(on), w, { layers: { ...DEFAULT_LAYERS, roads: true, seaRoutes: true, rivers: true }, textReady: true, pad: 0, selection: trailSel })
+    const xmlOn = on.body() + on.defsXml()
+    expect(xmlOn).not.toMatch(/NaN|undefined|Infinity/)
+    expect(tags(xmlOn, /<g /g)).toBe(tags(xmlOn, /<\/g>/g))
+    expect(xmlOn).toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOn).toContain('stroke-dasharray="4 3.5"') // trilha
+    expect(xmlOn).toContain('stroke-dasharray="8 6"') // rota marítima
+    expect(xmlOn).toContain('stroke="#9c2f1f"') // seleção da rota
+    expect(xmlOn).toContain('stroke-width="3.6"') // vão da ponte
+    expect(SEA_ROUTE_INK).toContain('rgba(')
+
+    // Sem camada de rios, pontes não são desenhadas
+    const noRivers = new SvgContext(2)
+    drawAnnotations(asCanvas(noRivers), w, { layers: { ...DEFAULT_LAYERS, roads: true, seaRoutes: true, rivers: false }, textReady: true, pad: 0 })
+    expect(noRivers.body()).not.toContain('stroke-width="3.6"')
+
+    const off = new SvgContext(2)
+    drawAnnotations(asCanvas(off), w, { layers: { ...DEFAULT_LAYERS, roads: false, seaRoutes: false }, textReady: true, pad: 0 })
+    const xmlOff = off.body() + off.defsXml()
+    expect(xmlOff).not.toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOff).not.toContain('stroke-dasharray="4 3.5"')
+    expect(xmlOff).not.toContain('stroke-dasharray="8 6"')
   })
 })

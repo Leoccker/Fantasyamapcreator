@@ -8,13 +8,14 @@ import { Biome, LAND_BIOMES, NO_BIOME } from '../core/biomes'
 import { commitSession, startSession, strokeTo, type Brush, type BrushTool } from '../core/brush'
 import { DEFAULTS, generate } from '../core/generate'
 import { MARKER_KINDS, type MarkerKind } from '../core/icons'
-import { addLabel, addMarker, addState, patchItem, removeItem, type Patch, type Sel } from '../core/items'
+import { addLabel, addMarker, addRoute, addState, patchItem, removeItem, type Patch, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
 import type { LiveHighlight } from '../core/liveProtocol'
 import { RADIUS_MIN, radiusDefault, radiusMax, SIZES, sizeById } from '../core/mapSize'
 import { NAME_CULTURES } from '../core/names'
+import { findRoutePath, generateAllRoutes, generateRoads, generateSeaRoutes, stitchRouteLegs } from '../core/routes'
 import { CORNERS, GRID_TYPES, patchSettings, SETTINGS_LIMITS } from '../core/settings'
-import { LABEL_STYLES, LIMITS, parseWorld, serializeWorld, TEXT_LIMITS, type World } from '../core/world'
+import { LABEL_STYLES, LIMITS, parseWorld, ROUTE_KIND_NAMES, ROUTE_KINDS, serializeWorld, TEXT_LIMITS, type RouteKind, type World } from '../core/world'
 import { DEFAULT_LAYERS, LAYERS, type LayerId, type Layers } from '../render/draw'
 import { LiveBridge } from './liveBridge'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
@@ -28,6 +29,7 @@ import {
   parseBiome,
   parseLandBiome,
   samplePoint,
+  summarizeRoutes,
   type Quadrant,
   type TerrainFilter,
 } from './spatial'
@@ -44,6 +46,12 @@ const TERRAIN_FILTERS = ['any', 'land', 'water', 'ocean', 'lake', 'coast', 'moun
 const QUADRANTS = ['nw', 'ne', 'sw', 'se', 'n', 's', 'w', 'e', 'center'] as const satisfies readonly Quadrant[]
 const BRUSH_TOOLS = ['raise', 'lower', 'smooth', 'biome', 'kingdom'] as const satisfies readonly BrushTool[]
 const LAYER_IDS = Object.keys(LAYERS) as LayerId[]
+
+function flatToObjects(pts: readonly number[]): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = []
+  for (let i = 0; i + 1 < pts.length; i += 2) out.push({ x: pts[i], y: pts[i + 1] })
+  return out
+}
 
 function jsonResult(data: unknown) {
   return {
@@ -239,7 +247,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     {
       title: 'Inspecionar mapa',
       description:
-        'Retorna um resumo estruturado e leve do mapa ativo: dimensões, distribuição de biomas, reinos (área, centro, fronteiras, acesso ao mar), principais rios, marcadores e rótulos.',
+        'Retorna um resumo estruturado e leve do mapa ativo: dimensões, distribuição de biomas, reinos (área, centro, fronteiras, acesso ao mar), principais rios, marcadores, rótulos e rotas.',
       inputSchema: {},
     },
     async () => {
@@ -622,7 +630,124 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
   )
 
-  // 13. update_settings
+  // 13. manage_routes
+  server.registerTool(
+    'manage_routes',
+    {
+      title: 'Gerenciar estradas e rotas marítimas',
+      description:
+        'Gera estradas e rotas marítimas automáticas (`generate`), cria uma rota manual por pontos ou entre dois marcadores (`add`, calculando o menor caminho), remove (`remove`) ou lista (`list`) as rotas do mapa.',
+      inputSchema: {
+        action: z.enum(['generate', 'add', 'remove', 'list']).describe('Ação a executar.'),
+        scope: z.enum(['all', 'land', 'sea']).optional().describe('Para action="generate": quais rotas automáticas gerar (padrão: "all").'),
+        id: z.number().int().min(1).optional().describe('ID da rota (obrigatório quando action="remove").'),
+        kind: z.enum(ROUTE_KINDS as unknown as [RouteKind, ...RouteKind[]]).optional().describe('Tipo da rota em action="add": road, trail ou sea (padrão: "road").'),
+        name: z.string().max(TEXT_LIMITS.name).optional().describe('Nome opcional da rota.'),
+        fromId: z.number().int().min(1).optional().describe('ID do marcador de origem (usado com toId em action="add").'),
+        toId: z.number().int().min(1).optional().describe('ID do marcador de destino (usado com fromId em action="add").'),
+        points: z
+          .array(z.object({ x: z.number(), y: z.number() }))
+          .min(2)
+          .max(500)
+          .optional()
+          .describe('Sequência de pontos (x, y) da rota em action="add" (alternativa a fromId/toId).'),
+        snapToTerrain: z
+          .boolean()
+          .optional()
+          .describe('Em action="add" com `points`: se true (padrão), calcula o menor caminho na malha entre pontos consecutivos; se false, liga diretamente.'),
+      },
+    },
+    async (args) => {
+      if (args.action === 'list') {
+        const w = session.requireWorld()
+        return jsonResult({ ok: true, ...summarizeRoutes(w) })
+      }
+      if (args.action === 'generate') {
+        const scope = args.scope ?? 'all'
+        const inScope = (r: { auto?: true; kind: RouteKind }) =>
+          Boolean(r.auto) && (scope === 'all' || (scope === 'sea' ? r.kind === 'sea' : r.kind !== 'sea'))
+        const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_routes' }
+        const { world, changed } = session.edit((w) => {
+          const next = scope === 'land' ? generateRoads(w) : scope === 'sea' ? generateSeaRoutes(w) : generateAllRoutes(w)
+          const scoped = next.routes.filter(inScope)
+          if (scoped.length) {
+            editMeta.highlights = scoped.slice(0, 12).map((r) => ({
+              kind: 'stroke',
+              points: flatToObjects(r.points),
+              radius: 6,
+              label: r.name ?? ROUTE_KIND_NAMES[r.kind],
+            }))
+          }
+          return next
+        }, editMeta)
+        const summary = summarizeRoutes(world)
+        return jsonResult({
+          ok: true,
+          changed,
+          ids: world.routes.filter(inScope).map((r) => r.id),
+          ...summary,
+        })
+      }
+      if (args.action === 'remove') {
+        if (!args.id) throw new Error('Informe `id` quando action="remove".')
+        const { world, changed } = session.edit(
+          (w) => {
+            if (!w.routes.some((r) => r.id === args.id)) throw new Error(`Rota id=${args.id} não encontrada.`)
+            return removeItem(w, { type: 'route', id: args.id! })
+          },
+          { reason: 'manage_routes' },
+        )
+        return jsonResult({ ok: true, changed, id: args.id, totalRoutes: world.routes.length })
+      }
+
+      // action === 'add'
+      const kind: RouteKind = args.kind ?? 'road'
+      let createdId = 0
+      const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_routes' }
+      const { world, changed } = session.edit((w) => {
+        let flat: number[]
+        if (args.fromId !== undefined || args.toId !== undefined) {
+          if (args.fromId === undefined || args.toId === undefined) {
+            throw new Error('Informe ambos `fromId` e `toId` para ligar dois marcadores.')
+          }
+          const from = w.markers.find((m) => m.id === args.fromId)
+          const to = w.markers.find((m) => m.id === args.toId)
+          if (!from) throw new Error(`Marcador de origem id=${args.fromId} não encontrado.`)
+          if (!to) throw new Error(`Marcador de destino id=${args.toId} não encontrado.`)
+          const pathPts = findRoutePath(w, kind, from, to)
+          if (!pathPts) throw new Error(`Não há caminho ${kind === 'sea' ? 'marítimo' : 'terrestre'} entre "${from.name}" e "${to.name}".`)
+          flat = pathPts
+        } else if (args.points?.length && args.points.length >= 2) {
+          if (args.snapToTerrain === false) {
+            flat = args.points.flatMap((p) => [p.x, p.y])
+          } else {
+            const legs: number[][] = []
+            for (let i = 1; i < args.points.length; i++) {
+              const leg = findRoutePath(w, kind, args.points[i - 1], args.points[i])
+              if (!leg) throw new Error(`Trecho ${i} inalcançável no modo "${kind}".`)
+              legs.push(leg)
+            }
+            flat = stitchRouteLegs(legs)
+          }
+        } else {
+          throw new Error('Informe `fromId` e `toId`, ou uma lista `points` com ao menos 2 pontos.')
+        }
+
+        const added = addRoute(w, kind, flat, args.name)
+        if (!added) throw new Error('Não foi possível criar a rota (pontos insuficientes ou limite atingido).')
+        const [next, sel] = added
+        createdId = sel.id
+        const route = next.routes.find((r) => r.id === createdId)!
+        editMeta.highlights = [{ kind: 'stroke', points: flatToObjects(route.points), radius: 6, label: route.name ?? ROUTE_KIND_NAMES[route.kind] }]
+        return next
+      }, editMeta)
+
+      const route = world.routes.find((r) => r.id === createdId) ?? null
+      return jsonResult({ ok: true, changed, id: createdId, route, totalRoutes: world.routes.length })
+    },
+  )
+
+  // 14. update_settings
   server.registerTool(
     'update_settings',
     {
@@ -643,7 +768,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
   )
 
-  // 14. render_preview
+  // 15. render_preview
   const layersShape = Object.fromEntries(LAYER_IDS.map((id) => [id, z.boolean().optional()])) as Record<LayerId, z.ZodOptional<z.ZodBoolean>>
   server.registerTool(
     'render_preview',
@@ -716,14 +841,14 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
   )
 
-  // 15. live_preview
+  // 16. live_preview
   server.registerTool(
     'live_preview',
     {
       title: 'Controlar live-preview no navegador',
       description:
         'Inicia, para ou consulta o servidor local de live-preview (127.0.0.1) para sincronização bidirecional em tempo real com o editor web no navegador. ' +
-        'Quando iniciado, retorna `connectUrl` pronto para o usuário abrir no navegador e acompanhar/editar o mapa ao vivo.',
+        'Uma aba já aberta no link padrão (`http://localhost:5173`) conecta automaticamente sem precisar abrir outra aba nem passar token na URL; só peça para o usuário abrir `http://localhost:5173` se `alreadyOpenTabConnected` for false.',
       inputSchema: {
         action: z.enum(['start', 'stop', 'status']).describe('Ação no canal de live-preview.'),
         port: z.number().int().min(0).max(65535).optional().describe('Porta local opcional em 127.0.0.1 (padrão: 4175; 0 escolhe porta livre).'),
@@ -732,18 +857,32 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
     async ({ action, port, appUrl }) => {
       if (action === 'start') {
-        const status = await liveBridge.start({
+        await liveBridge.start({
           port,
           appUrl,
           token: process.env.MAP_MCP_LIVE_TOKEN,
         })
-        return jsonResult({ ok: true, ...status })
+        // Dá tempo curto para uma aba já aberta em localhost conectar automaticamente (pula em port: 0 de testes).
+        if (port !== 0 && liveBridge.status().clients === 0) {
+          await liveBridge.waitForClient(2500)
+        }
+        const status = liveBridge.status()
+        const alreadyOpenTabConnected = status.clients > 0
+        return jsonResult({
+          ok: true,
+          ...status,
+          alreadyOpenTabConnected,
+          note: alreadyOpenTabConnected
+            ? `Conectado automaticamente à aba já aberta em ${status.appUrl}. Pode editar direto sem abrir outro link.`
+            : `Nenhuma aba aberta detectada ainda. Abra o link padrão ${status.appUrl} (conecta automaticamente).`,
+        })
       }
       if (action === 'stop') {
         await liveBridge.stop()
-        return jsonResult({ ok: true, ...liveBridge.status() })
+        return jsonResult({ ok: true, ...liveBridge.status(), alreadyOpenTabConnected: false })
       }
-      return jsonResult({ ok: true, ...liveBridge.status() })
+      const status = liveBridge.status()
+      return jsonResult({ ok: true, ...status, alreadyOpenTabConnected: status.clients > 0 })
     },
   )
 

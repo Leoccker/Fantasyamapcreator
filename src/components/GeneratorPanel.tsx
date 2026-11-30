@@ -14,9 +14,11 @@ interface Props {
   onRandomSeed(): void
   /** Re-creates only the kingdoms (and their generated places), keeping relief and hand-made places. */
   onGenerateKingdoms(): void
+  /** Gera estradas entre cidades/capitais e rotas marítimas entre portos, preservando rotas manuais. */
+  onGenerateRoads(): void
 }
 
-export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGenerateKingdoms }: Props) {
+export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGenerateKingdoms, onGenerateRoads }: Props) {
   const set = (k: Exclude<keyof GenForm, 'biomes' | 'size'>) => (e: { target: { value: string } }) => onChange({ ...form, [k]: e.target.value })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -93,6 +95,13 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
           Gerar reinos
         </button>
       </div>
+      <button
+        type="button"
+        onClick={onGenerateRoads}
+        title="Gera estradas entre cidades e capitais e rotas marítimas entre portos, mantendo as rotas feitas à mão"
+      >
+        Gerar estradas
+      </button>
     </form>
   )
 }

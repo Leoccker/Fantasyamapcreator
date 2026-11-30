@@ -12,7 +12,7 @@ export function startSelect(env: GestureEnv, x: number, y: number): Gesture | nu
   const base = env.world()
   const hit = hitTest(base, x, y, HIT_PX * env.worldPerPx(), env.layers())
   env.select(hit)
-  if (!hit || hit.type === 'state') return null
+  if (!hit || hit.type === 'state' || hit.type === 'route') return null
 
   const item = findItem(base, hit) as { x: number; y: number }
   const [offX, offY] = [item.x - x, item.y - y]
