@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
+import { generateGazetteer } from '../core/gazetteer'
 import { DEFAULTS, generate, type GenInput } from '../core/generate'
 import { createHistory } from '../core/history'
 import { generateFromMask } from '../core/importMask'
-import { addIcon, addState, findItem, hasHandEdits, itemCenter, itemExists, patchItem, removeIcon, removeItem, type Sel } from '../core/items'
+import { addIcon, addState, findItem, hasHandEdits, itemCenter, itemExists, patchItem, removeIcon, removeItem, rerollStateNames, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
 import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveWorldEvent } from '../core/liveProtocol'
 import { radiusDefault, radiusMax, scaleRadius, sizeById, sizeOfWorld } from '../core/mapSize'
+import { measurePath, type MeasurePoint } from '../core/measure'
 import { patchSettings } from '../core/settings'
 import { LIMITS, parseWorld, serializeWorld, type World } from '../core/world'
 import { DEFAULT_LAYERS, type Layers } from '../render/draw'
@@ -95,7 +97,10 @@ export function App() {
   const selection = itemExists(world, rawSelection) ? rawSelection : null
   const [focus, setFocus] = useState<Focus | null>(null)
   const [livePulse, setLivePulse] = useState<LivePulse | null>(null)
+  const [measure, setMeasure] = useState<{ points: MeasurePoint[]; cursor: MeasurePoint | null }>({ points: [], cursor: null })
+  const [measureReset, setMeasureReset] = useState(0)
   const kingdomVariant = useRef(0) // each "Gerar reinos" click gives a new layout
+  const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
   // Every history change goes with a setWorld, which re-renders the undo/redo buttons.
   const [history] = useState(() => createHistory<World>())
@@ -153,6 +158,8 @@ export function App() {
     history.clear()
     edited.current = false
     setSelection(null)
+    setMeasure({ points: [], cursor: null })
+    setMeasureReset((n) => n + 1)
     setWorld(w)
     setForm(toForm(w))
     liveSync.pushWorld(w, 'browser_replace')
@@ -264,6 +271,12 @@ export function App() {
     }
   }
 
+  function exportGazetteer() {
+    const md = generateGazetteer(world)
+    download(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${fileBase(world)}-gazetteer.md`)
+    say('Gazetteer em Markdown exportado.')
+  }
+
   async function uploadIcon(file: File) {
     try {
       const src = await fileToIconSrc(file)
@@ -315,6 +328,9 @@ export function App() {
     }
   }
 
+  const measuredPts = measure.cursor ? [...measure.points, measure.cursor] : measure.points
+  const measurement = measuredPts.length >= 2 ? measurePath(measuredPts, world.settings) : null
+
   return (
     <>
       <div className="top">
@@ -325,6 +341,7 @@ export function App() {
             download(new Blob([serializeWorld(world)], { type: 'application/json' }), `${fileBase(world)}.json`)
             say('JSON exportado.')
           }}
+          onExportGazetteer={exportGazetteer}
           onImport={importMap}
           autosave={{ available: !!storage, failing: autosave.failing, backup: autosave.backup }}
           onClearSaved={() => {
@@ -374,6 +391,12 @@ export function App() {
             icons={world.icons}
             onUploadIcon={uploadIcon}
             onDeleteIcon={deleteIcon}
+            measurement={measurement}
+            measurePointCount={measure.points.length}
+            onClearMeasure={() => {
+              setMeasure({ points: [], cursor: null })
+              setMeasureReset((n) => n + 1)
+            }}
           />
         </Section>
         <Section id="places" title="Lugares" openWhen={selection}>
@@ -383,7 +406,7 @@ export function App() {
             onSelect={select}
             onPatch={(s, p) => commit(patchItem(world, s, p))}
             onDelete={(s) => {
-              commit(removeItem(world, s), 'Removido.')
+              commit(removeItem(world, s), s.type === 'state' ? 'Reino excluído.' : 'Removido.')
               setSelection(null)
             }}
             onAddState={() => {
@@ -392,6 +415,7 @@ export function App() {
               setSelection(s)
               setBrush({ ...brush, state: s.id })
             }}
+            onRerollStateNames={(id) => commit(rerollStateNames(world, id, ++rerollSalt.current), 'Nomes sorteados pela cultura.')}
           />
         </Section>
         <Section id="layers" title="Camadas">
@@ -414,6 +438,8 @@ export function App() {
         onSelect={select}
         focus={focus}
         livePulse={livePulse}
+        onMeasure={(points, cursor) => setMeasure({ points, cursor })}
+        measureReset={measureReset}
       />
     </>
   )

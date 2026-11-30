@@ -1,6 +1,6 @@
 // Brush editing, pure. A stroke edits private copies (a BrushSession) and only commitSession() builds a new
 // World, so committed Worlds are never mutated and undo can keep plain references to them.
-import { Biome, isWaterBiome } from './biomes'
+import { Biome, isWaterBiome, NO_BIOME } from './biomes'
 import { deriveFeatures } from './features'
 import { withoutAuto } from './items'
 import { clamp01 } from './math'
@@ -15,8 +15,8 @@ export interface Brush {
   radius: number
   /** 0..1 */
   strength: number
-  /** Biome painted by the 'biome' tool. */
-  biome: Biome
+  /** Biome painted by the 'biome' tool; NO_BIOME erases back to the automatic climate biome. */
+  biome: Biome | typeof NO_BIOME
   /** Kingdom painted by the 'kingdom' tool; 0 erases. */
   state: number
   /** Kind placed by the marker tool. */
@@ -31,11 +31,13 @@ export interface BrushSession {
   elevation: Float32Array
   biome: Uint8Array
   override: Uint8Array
+  /** Automatic climate biomes (without overrides), computed lazily when the biome eraser runs. */
+  naturalBiome?: Uint8Array
   stateId: Uint16Array
   touched: Set<number>
   /** Cells touched since the last drainFresh(): what the stroke preview must redraw. */
   fresh: Set<number>
-  /** 'kingdom' tool only: take cells away from the brush's kingdom instead of painting it. */
+  /** 'kingdom': shrink the brush's kingdom; 'biome': erase painted biome back to automatic climate. */
   shrink: boolean
   /** Where the last dab landed; the next dabs continue from here at a fixed spacing. */
   last: [number, number] | null
@@ -128,6 +130,17 @@ function dab(s: BrushSession, x: number, y: number, b: Brush): void {
     return
   }
   if (s.tool === 'biome') {
+    const erase = s.shrink || b.biome === NO_BIOME
+    if (erase) {
+      for (const [i] of hits) {
+        if (isWaterBiome(s.base.biome[i]) || s.override[i] === NO_BIOME) continue
+        s.naturalBiome ??= deriveFeatures({ ...s.base, biomeOverride: undefined, biomes: s.base.params.biomes }).biome
+        s.override[i] = NO_BIOME
+        s.biome[i] = s.naturalBiome[i]
+        touch(s, i)
+      }
+      return
+    }
     for (const [i] of hits) {
       if (isWaterBiome(s.base.biome[i]) || (s.override[i] === b.biome && s.biome[i] === b.biome)) continue // paint is land-only
       s.biome[i] = b.biome

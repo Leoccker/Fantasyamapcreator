@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Biome, CLASSIC_BIOMES, NO_BIOME } from './biomes'
 import { DEFAULT_SETTINGS, patchSettings } from './settings'
 import { generate } from './generate'
-import { addIcon, addMarker } from './items'
+import { addIcon, addLabel, addMarker, patchItem } from './items'
 import { parseWorld, serializeWorld, WORLD_VERSION, WorldParseError } from './world'
 
 const small = { seed: 'teste', width: 400, height: 300, continents: 2, waterPct: 60, cellCount: 1500 }
@@ -219,6 +219,43 @@ describe('formato v6 (ícones enviados)', () => {
     ['tipo de marcador desconhecido', (o) => (o.markers[0].kind = 'disco voador')],
   ]
   it.each(bad)('rejeita %s', (_, spoil) => {
+    const o = JSON.parse(serializeWorld(w))
+    spoil(o)
+    expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
+  })
+})
+
+describe('formato v8 (culturas de reino e rótulos curvos/estilizados)', () => {
+  let w = generate({ ...small, kingdoms: 2 })
+  w = patchItem(w, { type: 'state', id: w.states[0].id }, { culture: 'elven' })
+  const [withLabel, sel] = addLabel(w, 200, 150)
+  w = patchItem(withLabel, sel, { text: 'Mar do Norte', style: 'sea', curve: -45 })
+
+  it('salvar e abrir mantém cultura do reino, estilo e curvatura do rótulo', () => {
+    expect(parseWorld(serializeWorld(w))).toEqual(w)
+  })
+
+  it('arquivo v7 sem cultura/estilo/curvatura abre normalmente', () => {
+    const o = JSON.parse(serializeWorld(w))
+    o.version = 7
+    for (const s of o.states) delete s.culture
+    for (const l of o.labels) {
+      delete l.style
+      delete l.curve
+    }
+    const loaded = parseWorld(JSON.stringify(o))
+    expect(loaded.version).toBe(WORLD_VERSION)
+    expect(loaded.states[0].culture).toBeUndefined()
+    expect(loaded.labels.at(-1)!.style).toBeUndefined()
+    expect(loaded.labels.at(-1)!.curve).toBeUndefined()
+  })
+
+  const badV8: [string, (o: any) => void][] = [
+    ['cultura desconhecida', (o) => (o.states[0].culture = 'alien')],
+    ['estilo de rótulo desconhecido', (o) => (o.labels[0].style = 'neon')],
+    ['curvatura fora do limite', (o) => (o.labels[0].curve = 500)],
+  ]
+  it.each(badV8)('rejeita %s', (_, spoil) => {
     const o = JSON.parse(serializeWorld(w))
     spoil(o)
     expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)

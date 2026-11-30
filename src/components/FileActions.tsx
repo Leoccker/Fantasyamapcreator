@@ -5,10 +5,11 @@ export interface FileActionsProps {
   onExportPng(): void
   onExportSvg(): void
   onExportJson(): void
+  onExportGazetteer(): void
   onImport(file: File): void
 }
 
-export function FileActions({ onExportPng, onExportSvg, onExportJson, onImport }: FileActionsProps) {
+export function FileActions({ onExportPng, onExportSvg, onExportJson, onExportGazetteer, onImport }: FileActionsProps) {
   const fileRef = useRef<HTMLInputElement>(null)
   return (
     <div className="file-actions">
@@ -20,6 +21,9 @@ export function FileActions({ onExportPng, onExportSvg, onExportJson, onImport }
       </button>
       <button type="button" onClick={onExportJson}>
         Exportar JSON
+      </button>
+      <button type="button" onClick={onExportGazetteer} title="Guia em Markdown (.md) com cada reino, seus lugares e notas, pronto para Obsidian, Notion ou impressão">
+        Exportar Gazetteer
       </button>
       <button type="button" onClick={() => fileRef.current?.click()} title="Um JSON salvo, ou um desenho SVG usado como contorno da terra">
         Importar mapa

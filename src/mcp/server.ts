@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { Biome, LAND_BIOMES } from '../core/biomes'
+import { Biome, LAND_BIOMES, NO_BIOME } from '../core/biomes'
 import { commitSession, startSession, strokeTo, type Brush, type BrushTool } from '../core/brush'
 import { DEFAULTS, generate } from '../core/generate'
 import { MARKER_KINDS, type MarkerKind } from '../core/icons'
@@ -12,8 +12,9 @@ import { addLabel, addMarker, addState, patchItem, removeItem, type Patch, type 
 import { generateKingdoms } from '../core/kingdoms'
 import type { LiveHighlight } from '../core/liveProtocol'
 import { RADIUS_MIN, radiusDefault, radiusMax, SIZES, sizeById } from '../core/mapSize'
+import { NAME_CULTURES } from '../core/names'
 import { CORNERS, GRID_TYPES, patchSettings, SETTINGS_LIMITS } from '../core/settings'
-import { LIMITS, parseWorld, serializeWorld, TEXT_LIMITS, type World } from '../core/world'
+import { LABEL_STYLES, LIMITS, parseWorld, serializeWorld, TEXT_LIMITS, type World } from '../core/world'
 import { DEFAULT_LAYERS, LAYERS, type LayerId, type Layers } from '../render/draw'
 import { LiveBridge } from './liveBridge'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
@@ -333,9 +334,9 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         radius: z.number().min(RADIUS_MIN).optional().describe('Raio do pincel em unidades do mapa.'),
         strength: z.number().min(0.05).max(1).optional().describe('Força do pincel (0.05..1, padrão: 0.6).'),
         passes: z.number().int().min(1).max(10).optional().describe('Repetições do traço para levantar montanhas/escavar mais fundo (padrão: 1).'),
-        biome: z.string().optional().describe(`Obrigatório para tool="biome". Biomas de terra: ${LAND_BIOME_KEYS.join(', ')}.`),
+        biome: z.string().optional().describe(`Para tool="biome". Biomas de terra: ${LAND_BIOME_KEYS.join(', ')}, ou "auto" para apagar e voltar ao clima.`),
         kingdomId: z.number().int().min(0).optional().describe('Obrigatório para tool="kingdom" (0 apaga território).'),
-        shrink: z.boolean().optional().describe('Apenas para tool="kingdom": true remove células da borda desse reino.'),
+        shrink: z.boolean().optional().describe('Para tool="kingdom": remove células da borda; para tool="biome": apaga pintura e volta ao clima.'),
       },
     },
     async (args) => {
@@ -344,12 +345,17 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
       const strength = args.strength ?? 0.6
       const passes = args.passes ?? 1
 
-      let biome: Biome = Biome.Forest
+      let biome: Biome | typeof NO_BIOME = Biome.Forest
       if (args.tool === 'biome') {
-        if (!args.biome) throw new Error('Informe `biome` quando tool="biome".')
-        const parsed = parseLandBiome(args.biome)
-        if (parsed === null) throw new Error(`Bioma de terra inválido: "${args.biome}". Válidos: ${LAND_BIOME_KEYS.join(', ')}.`)
-        biome = parsed
+        const erase = Boolean(args.shrink) || (args.biome !== undefined && ['auto', 'none', 'erase'].includes(args.biome.trim().toLowerCase()))
+        if (erase) {
+          biome = NO_BIOME
+        } else {
+          if (!args.biome) throw new Error('Informe `biome` quando tool="biome" (ou use "auto" / shrink=true para apagar).')
+          const parsed = parseLandBiome(args.biome)
+          if (parsed === null) throw new Error(`Bioma de terra inválido: "${args.biome}". Válidos: ${LAND_BIOME_KEYS.join(', ')}, auto.`)
+          biome = parsed
+        }
       }
 
       let state = 0
@@ -510,6 +516,8 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
                 text: z.string().min(1).max(TEXT_LIMITS.label).optional(),
                 size: z.number().min(TEXT_LIMITS.labelSize[0]).max(TEXT_LIMITS.labelSize[1]).optional(),
                 rotation: z.number().min(-180).max(180).optional(),
+                style: z.enum(LABEL_STYLES).optional().describe('Estilo tipográfico: normal, kingdom (espaçado), sea (itálico), region (itálico espaçado).'),
+                curve: z.number().min(TEXT_LIMITS.labelCurve[0]).max(TEXT_LIMITS.labelCurve[1]).optional().describe('Curvatura do arco (-100..100; 0 = reto).'),
               }),
               z.object({
                 action: z.literal('update'),
@@ -519,6 +527,8 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
                 text: z.string().min(1).max(TEXT_LIMITS.label).optional(),
                 size: z.number().min(TEXT_LIMITS.labelSize[0]).max(TEXT_LIMITS.labelSize[1]).optional(),
                 rotation: z.number().min(-180).max(180).optional(),
+                style: z.enum(LABEL_STYLES).optional(),
+                curve: z.number().min(TEXT_LIMITS.labelCurve[0]).max(TEXT_LIMITS.labelCurve[1]).optional(),
               }),
               z.object({
                 action: z.literal('remove'),
@@ -539,12 +549,12 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         label: (l) => l.text,
         add: (w, op) => {
           let [next, sel] = addLabel(w, op.x, op.y)
-          if (op.text !== undefined || op.size !== undefined || op.rotation !== undefined) {
-            next = patchItem(next, sel, { text: op.text, size: op.size, rotation: op.rotation })
+          if (op.text !== undefined || op.size !== undefined || op.rotation !== undefined || op.style !== undefined || op.curve !== undefined) {
+            next = patchItem(next, sel, { text: op.text, size: op.size, rotation: op.rotation, style: op.style, curve: op.curve })
           }
           return { world: next, id: sel.id }
         },
-        updatePatch: (op) => ({ x: op.x, y: op.y, text: op.text, size: op.size, rotation: op.rotation }),
+        updatePatch: (op) => ({ x: op.x, y: op.y, text: op.text, size: op.size, rotation: op.rotation, style: op.style, curve: op.curve }),
       })
       return jsonResult({ ok: true, changed, results, totalLabels: world.labels.length })
     },
@@ -556,15 +566,16 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     {
       title: 'Gerenciar reinos',
       description:
-        'Cria um novo reino vazio (para pintar depois com `brush_stroke` tool="kingdom") ou atualiza nome, cor (#rrggbb) e capital (`capitalId`, ID de um marcador existente ou null para desvincular).',
+        'Cria um novo reino vazio (para pintar depois com `brush_stroke` tool="kingdom"), atualiza nome, cor (#rrggbb), cultura de nomes e capital (`capitalId`, ID de um marcador existente ou null para desvincular), ou exclui um reino (`remove`).',
       inputSchema: {
-        action: z.enum(['add', 'update']),
-        id: z.number().int().min(1).optional().describe('ID do reino (obrigatório quando action="update").'),
+        action: z.enum(['add', 'update', 'remove']),
+        id: z.number().int().min(1).optional().describe('ID do reino (obrigatório quando action="update" ou "remove").'),
         name: z.string().min(1).max(TEXT_LIMITS.name).optional(),
         color: z
           .string()
           .regex(/^#[0-9a-fA-F]{6}$/, 'Cor deve estar no formato hexadecimal #rrggbb.')
           .optional(),
+        culture: z.enum(NAME_CULTURES).optional().describe(`Cultura de nomes do reino: ${NAME_CULTURES.join(', ')}.`),
         capitalId: z
           .number()
           .int()
@@ -578,6 +589,11 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
       let targetId = args.id ?? 0
       const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_kingdoms' }
       const { world, changed } = session.edit((w) => {
+        if (args.action === 'remove') {
+          if (!args.id) throw new Error('Informe `id` quando action="remove".')
+          if (!w.states.some((s) => s.id === args.id)) throw new Error(`Reino id=${args.id} não encontrado.`)
+          return removeItem(w, { type: 'state', id: args.id })
+        }
         if (args.capitalId !== undefined && args.capitalId !== null && !w.markers.some((m) => m.id === args.capitalId)) {
           throw new Error(`Marcador id=${args.capitalId} não encontrado para definir como capital.`)
         }
@@ -586,13 +602,13 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
           const [added, sel] = addState(w)
           targetId = sel.id
           next =
-            args.name || args.color || args.capitalId !== undefined
-              ? patchItem(added, sel, { name: args.name, color: args.color, capital: args.capitalId })
+            args.name || args.color || args.culture || args.capitalId !== undefined
+              ? patchItem(added, sel, { name: args.name, color: args.color, culture: args.culture, capital: args.capitalId })
               : added
         } else {
           if (!args.id) throw new Error('Informe `id` quando action="update".')
           if (!w.states.some((s) => s.id === args.id)) throw new Error(`Reino id=${args.id} não encontrado.`)
-          next = patchItem(w, { type: 'state', id: args.id }, { name: args.name, color: args.color, capital: args.capitalId })
+          next = patchItem(w, { type: 'state', id: args.id }, { name: args.name, color: args.color, culture: args.culture, capital: args.capitalId })
         }
         const st = next.states.find((s) => s.id === targetId)
         const cap = st?.capital != null ? next.markers.find((m) => m.id === st.capital) : undefined
@@ -601,8 +617,8 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         }
         return next
       }, editMeta)
-      const state = world.states.find((s) => s.id === targetId)
-      return jsonResult({ ok: true, changed, kingdom: state ?? null })
+      const state = args.action === 'remove' ? null : (world.states.find((s) => s.id === targetId) ?? null)
+      return jsonResult({ ok: true, changed, kingdom: state })
     },
   )
 

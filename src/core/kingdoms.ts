@@ -1,9 +1,9 @@
 // Kingdoms: generation by cost-based expansion from capitals, and keeping stateId consistent after edits.
-import { isWaterBiome, relAltitude } from './biomes'
+import { Biome, isWaterBiome, relAltitude } from './biomes'
 import { MinHeap } from './heap'
 import { clamp } from './math'
 import { getMesh, type Mesh } from './mesh'
-import { makeNamer } from './names'
+import { cultureForGeography, makeNamer, NAME_CULTURES, type NameCulture } from './names'
 import { rngFor } from './rng'
 import { inBox, overlayBoxes } from './settings'
 import { POINT_DECIMALS, round, type Label, type Marker, type State, type World } from './world'
@@ -84,6 +84,35 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
   const overlays = overlayBoxes(w)
   const inOverlay = (x: number, y: number) => inBox(x, y, overlays.compass) || inBox(x, y, overlays.scaleBar)
   const edgeMargin = Math.min(w.width, w.height) * 0.06
+  const usedCultures = new Set<NameCulture>()
+  const cultureOrder = [...NAME_CULTURES]
+  for (let i = cultureOrder.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1))
+    ;[cultureOrder[i], cultureOrder[j]] = [cultureOrder[j], cultureOrder[i]]
+  }
+
+  const pickCulture = (cells: number[]): NameCulture => {
+    const counts = new Map<number, number>()
+    let mountains = 0
+    for (const c of cells) {
+      counts.set(w.biome[c], (counts.get(w.biome[c]) ?? 0) + 1)
+      if (alt(c) >= 0.55) mountains++
+    }
+    let dominant: Biome = Biome.Grassland
+    let bestCount = -1
+    for (const [b, cnt] of counts) {
+      if (cnt > bestCount) {
+        bestCount = cnt
+        dominant = b as Biome
+      }
+    }
+    const preferred = cultureForGeography(dominant, cells.length ? mountains / cells.length : 0)
+    const chosen = !usedCultures.has(preferred)
+      ? preferred
+      : (cultureOrder.find((c) => !usedCultures.has(c)) ?? preferred)
+    usedCultures.add(chosen)
+    return chosen
+  }
 
   capitals.forEach((seedCap, k) => {
     const id = k + 1
@@ -116,11 +145,12 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
       }
     }
 
+    const culture = pickCulture(cells)
     const capitalId = nextId++
-    const name = namer('state')
+    const name = namer('state', culture)
     const capPos = at(cap)
-    states.push({ id, name, color: KINGDOM_COLORS[k % KINGDOM_COLORS.length], capital: capitalId, auto: true })
-    markers.push({ id: capitalId, kind: 'capital', ...capPos, name: namer('city'), notes: '', auto: true })
+    states.push({ id, name, color: KINGDOM_COLORS[k % KINGDOM_COLORS.length], capital: capitalId, culture, auto: true })
+    markers.push({ id: capitalId, kind: 'capital', ...capPos, name: namer('city', culture), notes: '', auto: true })
 
     // Towns: random owned cells kept apart from each other, from the capital, and out of corner overlays.
     const placed = [cap]
@@ -129,7 +159,7 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
       const c = cells[Math.floor(rng() * cells.length)]
       if (!inOverlay(px(c), py(c)) && placed.every((o) => dist(o, c) > 6 * spacing)) {
         placed.push(c)
-        markers.push({ id: nextId++, kind: 'town', ...at(c), name: namer('city'), notes: '', auto: true })
+        markers.push({ id: nextId++, kind: 'town', ...at(c), name: namer('city', culture), notes: '', auto: true })
       }
     }
 
@@ -148,7 +178,16 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
       // Pick the direction that stays farther from overlays and inside the map.
       ly = !inOverlay(lx, upY) && Math.abs(upY - capPos.y) >= Math.abs(downY - capPos.y) ? upY : downY
     }
-    labels.push({ id: nextId++, text: name, x: round(lx, POINT_DECIMALS), y: round(ly, POINT_DECIMALS), size, rotation: 0, auto: true })
+    labels.push({
+      id: nextId++,
+      text: name,
+      x: round(lx, POINT_DECIMALS),
+      y: round(ly, POINT_DECIMALS),
+      size,
+      rotation: 0,
+      style: 'kingdom',
+      auto: true,
+    })
   })
 
   return { ...w, stateId, states, markers, labels, nextId }

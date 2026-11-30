@@ -111,6 +111,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .tool-buttons button { padding: 4px 6px; font-size: 0.9rem; }
 .tool-buttons button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .tools .row button { flex: 1; }
+.measure-box { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px solid var(--ink); background: var(--paper); }
+.measure-list { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 0.88rem; }
+.measure-list dt { opacity: 0.8; }
+.measure-list dd { margin: 0; text-align: right; font-weight: bold; }
 .hint { margin: 0; font-size: 0.8rem; opacity: 0.8; }
 
 .legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 0.9rem; }

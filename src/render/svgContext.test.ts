@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { generate } from '../core/generate'
-import { addMarker, patchItem } from '../core/items'
+import { addLabel, addMarker, patchItem } from '../core/items'
 import { PathData } from './path'
 import { asCanvas, esc, SvgContext } from './svgContext'
 
@@ -75,6 +75,22 @@ describe('gravador SVG', () => {
     expect(out).toContain('&lt;Torre &amp; &quot;Cia&quot;&gt;')
     expect(out).toContain('stroke-dasharray="6 4"') // kingdom borders
     expect(out).toContain('fill-rule="evenodd"') // frame ring
+    expect(out).toContain('letter-spacing=') // spaced kingdom labels
     expect(tags(out, /<text /g)).toBeGreaterThan(2 * w.markers.length) // halo + ink per name
+  })
+
+  it('grava rótulos curvos e em itálico sem NaN e com grupos fechados', async () => {
+    const { DEFAULT_LAYERS } = await import('./draw')
+    const { drawAnnotations } = await import('./decor')
+    let w = generate({ seed: 'curvo', width: 600, height: 400, continents: 2, waterPct: 50, cellCount: 1500, kingdoms: 1 })
+    const [a, seaSel] = addLabel(w, 200, 100)
+    w = patchItem(a, seaSel, { text: 'Mar do Sul', style: 'sea', curve: 45, size: 22 })
+    const s = new SvgContext(2)
+    drawAnnotations(asCanvas(s), w, { layers: DEFAULT_LAYERS, textReady: true, pad: 24 })
+    const out = s.body() + s.defsXml()
+    expect(out).not.toMatch(/NaN|undefined|Infinity/)
+    expect(tags(out, /<g /g)).toBe(tags(out, /<\/g>/g))
+    expect(out).toContain('font-style="italic"')
+    expect(out).toContain('rotate(')
   })
 })
