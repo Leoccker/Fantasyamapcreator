@@ -6,7 +6,7 @@ import { withoutAuto } from './items'
 import { clamp01 } from './math'
 import { settleStates, shrinkState } from './kingdoms'
 import { getMesh, type Mesh } from './mesh'
-import { ELEVATION_DECIMALS, round, type MarkerKind, type World } from './world'
+import { ELEVATION_DECIMALS, round, type MarkerKind, type RouteKind, type World } from './world'
 
 export type BrushTool = 'raise' | 'lower' | 'smooth' | 'biome' | 'kingdom'
 
@@ -23,6 +23,8 @@ export interface Brush {
   marker: MarkerKind
   /** Uploaded icon (World.icons id) placed by the marker tool instead of the kind's own. */
   icon?: number
+  /** Tipo ativo na ferramenta de traçar rotas (padrão: 'road'). */
+  routeKind?: RouteKind
 }
 
 export interface BrushSession {

@@ -1,5 +1,7 @@
 // Distance and travel-time calculations (pure) for the ruler tool and gazetteer reference.
+import { pointToPolylineDistSq } from './routes'
 import type { GridType, MapSettings } from './settings'
+import type { Route } from './world'
 
 export interface MeasurePoint {
   x: number
@@ -12,6 +14,11 @@ export const TRAVEL_SPEEDS_KM_PER_DAY = {
   horse: 60,
   ship: 120,
 } as const
+
+/** Fator de tempo em estrada/trilha a pé ou a cavalo (40% mais rápido). */
+export const ROAD_TIME_FACTOR = 0.6
+const ROAD_HIT_RADIUS = 8
+const ROAD_SAMPLE_STEP = 6
 
 export interface TravelTimes {
   foot: number
@@ -29,6 +36,8 @@ export interface MeasureResult {
   gridType: GridType
   /** Estimated travel duration in days for each mode. */
   days: TravelTimes
+  /** Fração do trajeto (0..1) que segue estradas/trilhas terrestres. */
+  roadFraction: number
 }
 
 /** Euclidean length of a polyline in map units. */
@@ -41,9 +50,11 @@ export function pathDistanceUnits(points: readonly MeasurePoint[]): number {
 }
 
 /** Converts a map-unit distance into km, grid cells, and travel days by foot, horse, and ship. */
-export function measureUnits(units: number, settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>): MeasureResult {
+export function measureUnits(units: number, settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>, roadFraction = 0): MeasureResult {
   const safeUnits = Number.isFinite(units) && units > 0 ? units : 0
+  const rf = Number.isFinite(roadFraction) ? Math.min(1, Math.max(0, roadFraction)) : 0
   const km = safeUnits * settings.kmPerUnit
+  const effLandKm = km * (1 - rf + rf * ROAD_TIME_FACTOR)
   const cells = settings.gridKm > 0 ? km / settings.gridKm : 0
   return {
     units: safeUnits,
@@ -51,15 +62,65 @@ export function measureUnits(units: number, settings: Pick<MapSettings, 'kmPerUn
     cells,
     gridType: settings.gridType,
     days: {
-      foot: km / TRAVEL_SPEEDS_KM_PER_DAY.foot,
-      horse: km / TRAVEL_SPEEDS_KM_PER_DAY.horse,
+      foot: effLandKm / TRAVEL_SPEEDS_KM_PER_DAY.foot,
+      horse: effLandKm / TRAVEL_SPEEDS_KM_PER_DAY.horse,
       ship: km / TRAVEL_SPEEDS_KM_PER_DAY.ship,
     },
+    roadFraction: rf,
   }
 }
 
-export function measurePath(points: readonly MeasurePoint[], settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>): MeasureResult {
-  return measureUnits(pathDistanceUnits(points), settings)
+export function measurePath(
+  points: readonly MeasurePoint[],
+  settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>,
+  routes?: readonly Route[],
+): MeasureResult {
+  const total = pathDistanceUnits(points)
+  if (!routes?.length || total <= 0 || points.length < 2) return measureUnits(total, settings)
+
+  const land = routes
+    .filter((r) => r.kind !== 'sea' && r.points.length >= 4)
+    .map((r) => {
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (let i = 0; i < r.points.length; i += 2) {
+        const x = r.points[i]
+        const y = r.points[i + 1]
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+      }
+      return { pts: r.points, minX: minX - ROAD_HIT_RADIUS, minY: minY - ROAD_HIT_RADIUS, maxX: maxX + ROAD_HIT_RADIUS, maxY: maxY + ROAD_HIT_RADIUS }
+    })
+  if (!land.length) return measureUnits(total, settings)
+
+  const hitSq = ROAD_HIT_RADIUS * ROAD_HIT_RADIUS
+  const onRoad = (x: number, y: number) => {
+    for (const r of land) {
+      if (x < r.minX || x > r.maxX || y < r.minY || y > r.maxY) continue
+      if (pointToPolylineDistSq(r.pts, x, y) <= hitSq) return true
+    }
+    return false
+  }
+
+  let roadUnits = 0
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]
+    const b = points[i]
+    const seg = Math.hypot(b.x - a.x, b.y - a.y)
+    if (seg <= 0) continue
+    const steps = Math.max(1, Math.ceil(seg / ROAD_SAMPLE_STEP))
+    let hits = 0
+    for (let s = 0; s < steps; s++) {
+      const t = (s + 0.5) / steps
+      if (onRoad(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) hits++
+    }
+    roadUnits += (hits / steps) * seg
+  }
+  return measureUnits(total, settings, roadUnits / total)
 }
 
 function fmtNum(v: number, decimals: number): string {

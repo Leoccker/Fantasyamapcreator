@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from './generate'
+import { createHistory } from './history'
 import { ICON_LIMITS } from './icons'
-import { addIcon, addLabel, addMarker, addState, hitTest, itemExists, markerKindName, moveItem, patchItem, removeIcon, removeItem, rerollStateNames } from './items'
+import { addIcon, addLabel, addMarker, addRoute, addState, hasHandEdits, hitTest, itemCenter, itemExists, markerKindName, moveItem, patchItem, removeIcon, removeItem, rerollStateNames } from './items'
 import { NAME_CULTURES } from './names'
 import { parseWorld, serializeWorld } from './world'
 
@@ -118,6 +119,29 @@ describe('itens', () => {
   it('cor do reino é salva em minúsculas (parseWorld só aceita assim)', () => {
     const s = w.states[0]
     expect(patchItem(w, { type: 'state', id: s.id }, { color: '#B5523B' }).states[0].color).toBe('#b5523b')
+  })
+
+  it('hitTest acha rota perto da linha, respeita camadas ocultas e remover entra no histórico', () => {
+    const [withRoad, sel] = addRoute(w, 'road', [100, 100, 200, 100, 200, 200], 'Estrada Real')!
+    expect(hasHandEdits(withRoad)).toBe(true)
+    expect(itemCenter(withRoad, sel)).toEqual({ x: 200, y: 100 })
+    // Clique perto do segmento acha a rota; longe não acha.
+    expect(hitTest(withRoad, 150, 103, 2)).toEqual(sel)
+    expect(hitTest(withRoad, 150, 150, 2)).not.toEqual(sel)
+    // Camada oculta ignora a rota.
+    expect(hitTest(withRoad, 150, 100, 2, { markers: true, labels: true, roads: false, seaRoutes: true })).not.toEqual(sel)
+
+    // Editar tipo e nome
+    const patched = patchItem(withRoad, sel, { name: 'Via Imperial', routeKind: 'trail' })
+    expect(patched.routes.find((r) => r.id === sel.id)).toMatchObject({ name: 'Via Imperial', kind: 'trail' })
+
+    // Remover funciona e desfaz via histórico
+    const history = createHistory<typeof w>()
+    history.push(patched)
+    const removed = removeItem(patched, sel)
+    expect(itemExists(removed, sel)).toBe(false)
+    const undone = history.undo(removed)!
+    expect(itemExists(undone, sel)).toBe(true)
   })
 })
 

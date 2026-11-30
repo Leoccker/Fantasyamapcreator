@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { formatDistanceKm, formatGridCells, formatTravelDays, measurePath, measureUnits, pathDistanceUnits, TRAVEL_SPEEDS_KM_PER_DAY } from './measure'
+import { formatDistanceKm, formatGridCells, formatTravelDays, measurePath, measureUnits, pathDistanceUnits, ROAD_TIME_FACTOR, TRAVEL_SPEEDS_KM_PER_DAY } from './measure'
+import type { Route } from './world'
 
 describe('régua e tempo de viagem', () => {
   it('soma trechos de uma rota em unidades do mapa', () => {
@@ -43,5 +44,20 @@ describe('régua e tempo de viagem', () => {
     expect(formatTravelDays(1)).toBe('1 dia')
     expect(formatTravelDays(2.5)).toBe('2,5 dias')
     expect(formatTravelDays(14.4)).toBe('14 dias')
+  })
+
+  it('reduz tempo de viagem a pé e a cavalo em trechos sobre estradas (mantendo barco igual)', () => {
+    const settings = { kmPerUnit: 1, gridKm: 24, gridType: 'hex' as const }
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 120, y: 0 },
+    ]
+    const road: Route = { id: 1, kind: 'road', points: [0, 0, 120, 0] }
+    const offRoad = measurePath(pts, settings, [])
+    const onRoad = measurePath(pts, settings, [road])
+    expect(onRoad.roadFraction).toBeCloseTo(1)
+    expect(onRoad.days.foot).toBeCloseTo(offRoad.days.foot * ROAD_TIME_FACTOR)
+    expect(onRoad.days.horse).toBeCloseTo(offRoad.days.horse * ROAD_TIME_FACTOR)
+    expect(onRoad.days.ship).toBeCloseTo(offRoad.days.ship)
   })
 })

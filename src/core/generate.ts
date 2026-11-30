@@ -57,6 +57,7 @@ export function worldFromTerrain(terrain: Terrain, params: GenParams): World {
     states: [],
     markers: [],
     labels: [],
+    routes: [],
     nextId: 1,
     icons: [],
     settings: DEFAULT_SETTINGS,

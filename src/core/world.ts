@@ -7,7 +7,7 @@ import { ICON_LIMITS, isIconSrc, MARKER_KINDS, type CustomIcon, type MarkerKind 
 import { NAME_CULTURES, type NameCulture } from './names'
 import { CORNERS, DEFAULT_SETTINGS, GRID_TYPES, SETTINGS_LIMITS, type MapSettings } from './settings'
 
-export const WORLD_VERSION = 8
+export const WORLD_VERSION = 9
 
 /** Cells from source to mouth. The last cell is where it ends: ocean, lake, or the river it joins. */
 export interface River {
@@ -93,8 +93,28 @@ export interface Label {
   auto?: true
 }
 
+export const ROUTE_KINDS = ['road', 'trail', 'sea'] as const
+export type RouteKind = (typeof ROUTE_KINDS)[number]
+
+export const ROUTE_KIND_NAMES: Record<RouteKind, string> = {
+  road: 'Estrada',
+  trail: 'Trilha',
+  sea: 'Rota marítima',
+}
+
+/** Uma estrada, trilha ou rota marítima guardada em coordenadas do mapa (sobrevive a edição de terreno). */
+export interface Route {
+  id: number
+  kind: RouteKind
+  /** Pontos flat [x0, y0, x1, y1, ...] em unidades do mapa (>= 2 pontos). */
+  points: number[]
+  /** Nome opcional exibido na lista de lugares; omitido quando vazio. */
+  name?: string
+  auto?: true
+}
+
 /** Caps for untrusted files and for the editors. */
-export const TEXT_LIMITS = { name: 120, notes: 2000, label: 200, labelSize: [4, 200], labelCurve: [-100, 100], items: 5000, states: 1000 } as const
+export const TEXT_LIMITS = { name: 120, notes: 2000, label: 200, labelSize: [4, 200], labelCurve: [-100, 100], items: 5000, states: 1000, routes: 2000, routePoints: 2000 } as const
 
 export interface World {
   version: number
@@ -117,7 +137,8 @@ export interface World {
   states: State[]
   markers: Marker[]
   labels: Label[]
-  /** Next id for a marker or label. Never reused, so undo/selection can't land on a different item. */
+  routes: Route[]
+  /** Next id for a marker, label or route. Never reused, so undo/selection can't land on a different item. */
   nextId: number
   /** Uploaded marker icons. Kept when a new map is generated, like the settings. */
   icons: CustomIcon[]
@@ -226,9 +247,9 @@ function parseSettings(v: unknown): MapSettings {
   }
 }
 
-type Places = Pick<World, 'stateId' | 'states' | 'markers' | 'labels' | 'nextId' | 'icons'>
+type Places = Pick<World, 'stateId' | 'states' | 'markers' | 'labels' | 'routes' | 'nextId' | 'icons'>
 
-const emptyPlaces = (n: number): Places => ({ stateId: new Uint16Array(n), states: [], markers: [], labels: [], nextId: 1, icons: [] })
+const emptyPlaces = (n: number): Places => ({ stateId: new Uint16Array(n), states: [], markers: [], labels: [], routes: [], nextId: 1, icons: [] })
 
 function parsePlaces(o: Record<string, unknown>, version: number, n: number, width: number, height: number, biome: Uint8Array): Places {
   const nextId = int(o.nextId, 'nextId', 1, 1e9)
@@ -296,6 +317,35 @@ function parsePlaces(o: Record<string, unknown>, version: number, n: number, wid
     }
   })
 
+  // v1-v8 files have no routes: load them empty.
+  const routes =
+    version >= 9
+      ? list(o.routes, 'routes', TEXT_LIMITS.routes, (r, name): Route => {
+          const kind = r.kind as RouteKind
+          if (typeof r.kind !== 'string' || !ROUTE_KINDS.includes(kind))
+            throw new WorldParseError(`${name}.kind deve ser ${ROUTE_KINDS.join(', ')}.`)
+          const pts = numArray(r.points, `${name}.points`)
+          if (pts.length < 4 || pts.length % 2 !== 0 || pts.length > TEXT_LIMITS.routePoints * 2)
+            throw new WorldParseError(`${name}.points deve ter entre 2 e ${TEXT_LIMITS.routePoints} pares x,y.`)
+          for (let i = 0; i < pts.length; i += 2) {
+            if (pts[i] < 0 || pts[i] > width || pts[i + 1] < 0 || pts[i + 1] > height)
+              throw new WorldParseError(`${name}.points[${i / 2}] está fora do mapa.`)
+          }
+          let routeName: string | undefined
+          if (r.name !== undefined) {
+            const s = str(r.name, `${name}.name`, TEXT_LIMITS.name)
+            if (s.length > 0) routeName = s
+          }
+          return {
+            id: uniqueId(r.id, `${name}.id`, nextId - 1),
+            kind,
+            points: pts,
+            ...(routeName === undefined ? {} : { name: routeName }),
+            ...auto(r, name),
+          }
+        })
+      : []
+
   const markerIds = new Set(markers.map((m) => m.id))
   const stateIds = new Set<number>()
   const states = list(o.states, 'states', TEXT_LIMITS.states, (r, name): State => {
@@ -329,7 +379,7 @@ function parsePlaces(o: Record<string, unknown>, version: number, n: number, wid
     if (s !== 0 && !stateIds.has(s)) throw new WorldParseError(`stateId: reino ${s} não existe.`)
     stateId[i] = isWaterBiome(biome[i]) ? 0 : s // water never belongs to a kingdom
   }
-  return { stateId, states, markers, labels, nextId, icons }
+  return { stateId, states, markers, labels, routes, nextId, icons }
 }
 
 function list<T>(v: unknown, name: string, max: number, parseOne: (r: Record<string, unknown>, name: string) => T): T[] {

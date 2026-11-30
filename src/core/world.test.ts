@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { Biome, CLASSIC_BIOMES, NO_BIOME } from './biomes'
 import { DEFAULT_SETTINGS, patchSettings } from './settings'
 import { generate } from './generate'
-import { addIcon, addLabel, addMarker, patchItem } from './items'
-import { parseWorld, serializeWorld, WORLD_VERSION, WorldParseError } from './world'
+import { addIcon, addLabel, addMarker, addRoute, patchItem } from './items'
+import { generateRoads } from './routes'
+import { parseWorld, serializeWorld, TEXT_LIMITS, WORLD_VERSION, WorldParseError } from './world'
 
 const small = { seed: 'teste', width: 400, height: 300, continents: 2, waterPct: 60, cellCount: 1500 }
 
@@ -256,6 +257,51 @@ describe('formato v8 (culturas de reino e rótulos curvos/estilizados)', () => {
     ['curvatura fora do limite', (o) => (o.labels[0].curve = 500)],
   ]
   it.each(badV8)('rejeita %s', (_, spoil) => {
+    const o = JSON.parse(serializeWorld(w))
+    spoil(o)
+    expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
+  })
+})
+
+describe('formato v9 (estradas e rotas marítimas)', () => {
+  let w = generateRoads(generate({ ...small, kingdoms: 3 }))
+  w = addRoute(w, 'sea', [10, 10, 50, 50, 90, 60], 'Rota do Sul')![0]
+
+  it('roundtrip serializeWorld/parseWorld preserva rotas auto e manuais', () => {
+    expect(w.routes.length).toBeGreaterThan(1)
+    expect(parseWorld(serializeWorld(w))).toEqual(w)
+  })
+
+  it('arquivo v8 sem routes abre com routes: [] e sobe para a versão atual', () => {
+    const o = JSON.parse(serializeWorld(w))
+    o.version = 8
+    delete o.routes
+    const loaded = parseWorld(JSON.stringify(o))
+    expect(loaded.version).toBe(WORLD_VERSION)
+    expect(loaded.routes).toEqual([])
+  })
+
+  const badV9: [string, (o: any) => void][] = [
+    ['tipo de rota desconhecido', (o) => (o.routes[0].kind = 'aerea')],
+    ['ponto de rota fora do mapa', (o) => (o.routes[0].points[0] = 99999)],
+    ['rota com menos de 2 pontos', (o) => (o.routes[0].points = [10, 10])],
+    ['rota com número ímpar de coordenadas', (o) => (o.routes[0].points = [10, 10, 20])],
+    ['id de rota repetido com outra rota', (o) => o.routes.push({ ...o.routes[0] })],
+    ['id de rota repetido com marcador', (o) => (o.routes[0].id = o.markers[0].id)],
+    ['id de rota maior ou igual a nextId', (o) => (o.routes[0].id = o.nextId)],
+    [
+      'lista de rotas acima do limite',
+      (o) => {
+        o.nextId = TEXT_LIMITS.routes + 100
+        o.routes = Array.from({ length: TEXT_LIMITS.routes + 1 }, (_, k) => ({ id: k + 1, kind: 'road', points: [0, 0, 10, 10] }))
+      },
+    ],
+    [
+      'rota com pontos acima do limite',
+      (o) => (o.routes[0].points = Array.from({ length: (TEXT_LIMITS.routePoints + 1) * 2 }, () => 10)),
+    ],
+  ]
+  it.each(badV9)('rejeita %s', (_, spoil) => {
     const o = JSON.parse(serializeWorld(w))
     spoil(o)
     expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
