@@ -19,6 +19,7 @@ const SHORTCUTS = [
   'Espaço + arrastar ou botão do meio: mover',
   'Selecionar: clique escolhe, arrastar move marcadores e rótulos',
   'Régua: clique para somar trechos ou arraste para medir direto; botão direito ou Esc limpa, Backspace desfaz o último ponto',
+  'Estrada: clique pontos para traçar pelo menor custo; Enter ou duplo clique conclui, Backspace desfaz ponto, Esc ou botão direito cancela',
   'Pintar bioma: botão direito ou Shift + arrastar apaga a pintura e volta ao bioma do clima',
   'Pintar reino: botão direito ou Shift + arrastar tira células do reino escolhido (vão para o reino vizinho, ou ficam sem dono)',
   'Com o mapa focado: setas movem, + e − dão zoom, 0 volta ao mapa inteiro, Esc cancela, Delete apaga o marcador/rótulo selecionado',

@@ -1,8 +1,10 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/items'
+import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
 import { getMesh } from '../core/mesh'
 import { CULTURE_NAMES, NAME_CULTURES, type NameCulture } from '../core/names'
-import { LABEL_STYLE_NAMES, LABEL_STYLES, TEXT_LIMITS, type LabelStyle, type World } from '../core/world'
+import { routeLengthUnits } from '../core/routes'
+import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
 import { DraftInput } from './DraftInput'
 import { IconPicker } from './IconPicker'
 
@@ -35,6 +37,7 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
   const states = world.states.filter((s) => match(s.name, CULTURE_NAMES[s.culture ?? 'classic']))
   const markers = world.markers.filter((m) => match(m.name, m.notes, markerKindName(world, m)))
   const labels = world.labels.filter((l) => match(l.text))
+  const routes = world.routes.filter((r) => match(r.name ?? '', ROUTE_KIND_NAMES[r.kind]))
   const row = (sel: Sel, text: string, extra?: ReactNode) => (
     <li key={selKey(sel)}>
       <button type="button" className="place-row" aria-pressed={sameSel(selection, sel)} onClick={() => onSelect(sel, true)}>
@@ -57,9 +60,15 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
       <ul>{states.map((s) => row({ type: 'state', id: s.id }, s.name, <span className="swatch" style={{ background: s.color }} aria-hidden="true" />))}</ul>
       <h3>Marcadores</h3>
       <ul>{markers.map((m) => row({ type: 'marker', id: m.id }, m.name, <span className="kind">{markerKindName(world, m)}</span>))}</ul>
+      <h3>Rotas</h3>
+      <ul>
+        {routes.map((r) =>
+          row({ type: 'route', id: r.id }, r.name || `${ROUTE_KIND_NAMES[r.kind]} #${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>),
+        )}
+      </ul>
       <h3>Rótulos</h3>
       <ul>{labels.map((l) => row({ type: 'label', id: l.id }, l.text))}</ul>
-      {!states.length && !markers.length && !labels.length && <p className="hint">Nada encontrado.</p>}
+      {!states.length && !markers.length && !routes.length && !labels.length && <p className="hint">Nada encontrado.</p>}
 
       {selection && (
         <Editor
@@ -156,6 +165,36 @@ function Editor({
         <DraftInput label="Notas" multiline value={m.notes} maxLength={TEXT_LIMITS.notes} onCommit={(notes) => patch({ notes })} />
         <button type="button" onClick={() => onDelete(sel)}>
           Excluir marcador
+        </button>
+      </div>
+    )
+  }
+  if (sel.type === 'route') {
+    const r = world.routes.find((x) => x.id === sel.id)
+    if (!r) return null
+    const m = measureUnits(routeLengthUnits(r.points), world.settings, r.kind === 'sea' ? 0 : 1)
+    const travel =
+      r.kind === 'sea'
+        ? `Barco: ${formatTravelDays(m.days.ship)}`
+        : `A pé: ${formatTravelDays(m.days.foot)} · Cavalo: ${formatTravelDays(m.days.horse)}`
+    return (
+      <div className="editor" role="group" aria-label="Editar rota">
+        <DraftInput label="Nome (opcional)" value={r.name ?? ''} maxLength={TEXT_LIMITS.name} onCommit={(name) => patch({ name })} />
+        <label>
+          Tipo
+          <select value={r.kind} onChange={(e) => patch({ routeKind: e.target.value as RouteKind })}>
+            {ROUTE_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {ROUTE_KIND_NAMES[k]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">
+          {formatDistanceKm(m.km)} · {travel}
+        </p>
+        <button type="button" onClick={() => onDelete(sel)}>
+          Excluir rota
         </button>
       </div>
     )
