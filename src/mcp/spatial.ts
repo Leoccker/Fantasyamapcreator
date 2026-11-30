@@ -3,8 +3,9 @@ import { Biome, BIOME_NAMES, isPaintable, isWaterBiome, relAltitude, type LandBi
 import { clamp } from '../core/math'
 import { getMesh, isLand } from '../core/mesh'
 import type { NameCulture } from '../core/names'
+import { routeLengthUnits } from '../core/routes'
 import { inBox, overlayBoxes, type Corner, type OverlayBox } from '../core/settings'
-import { POINT_DECIMALS, round, type LabelStyle, type World } from '../core/world'
+import { POINT_DECIMALS, round, type LabelStyle, type RouteKind, type World } from '../core/world'
 
 export type BiomeKey = keyof typeof Biome
 
@@ -81,6 +82,21 @@ export interface WorldSummary {
     total: number
     truncated: boolean
     items: { id: number; text: string; x: number; y: number; size: number; rotation: number; style: LabelStyle; curve: number }[]
+  }
+  routes: {
+    total: number
+    byKind: Record<RouteKind, number>
+    truncated: boolean
+    items: {
+      id: number
+      kind: RouteKind
+      name: string | null
+      auto: boolean
+      pointCount: number
+      lengthKm: number
+      start: { x: number; y: number }
+      end: { x: number; y: number }
+    }[]
   }
 }
 
@@ -246,6 +262,27 @@ export function inspectWorld(w: World): WorldSummary {
         curve: l.curve ?? 0,
       })),
     },
+    routes: summarizeRoutes(w, MAX_LIST_ITEMS),
+  }
+}
+
+export function summarizeRoutes(w: World, limit = w.routes.length) {
+  const byKind: Record<RouteKind, number> = { road: 0, trail: 0, sea: 0 }
+  for (const r of w.routes) byKind[r.kind]++
+  return {
+    total: w.routes.length,
+    byKind,
+    truncated: w.routes.length > limit,
+    items: w.routes.slice(0, limit).map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      name: r.name ?? null,
+      auto: Boolean(r.auto),
+      pointCount: r.points.length / 2,
+      lengthKm: round(routeLengthUnits(r.points) * w.settings.kmPerUnit, 1),
+      start: { x: r.points[0] ?? 0, y: r.points[1] ?? 0 },
+      end: { x: r.points[r.points.length - 2] ?? 0, y: r.points[r.points.length - 1] ?? 0 },
+    })),
   }
 }
 
@@ -257,6 +294,7 @@ export interface CompactWorldCounts {
   kingdoms: number
   markers: number
   labels: number
+  routes: number
   rivers: number
 }
 
@@ -274,6 +312,7 @@ export function compactWorldCounts(w: World): CompactWorldCounts {
     kingdoms: w.states.length,
     markers: w.markers.length,
     labels: w.labels.length,
+    routes: w.routes.length,
     rivers: w.rivers.length,
   }
 }

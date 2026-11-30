@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
-import { addIcon, addMarker } from '../core/items'
+import { addIcon, addMarker, addRoute } from '../core/items'
+import { generateRoads } from '../core/routes'
 import { patchSettings } from '../core/settings'
+import { ROAD_INK } from '../render/palette'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -33,5 +35,17 @@ describe('renderHeadless', () => {
     expect(width).toBe(640)
     expect(height).toBeGreaterThan(300)
     expect(png.byteLength).toBeGreaterThan(5_000)
+  })
+
+  it('includes roads and sea routes in headless SVG only when their layers are enabled', () => {
+    let w = generateRoads(base)
+    w = addRoute(w, 'sea', [40, 40, 120, 60, 200, 50])![0]
+    const withRoutes = renderWorldSvg(w, { layers: { roads: true, seaRoutes: true } })
+    expect(withRoutes).toContain(`stroke="${ROAD_INK}"`)
+    expect(withRoutes).toContain('stroke-dasharray="8 6"')
+
+    const withoutRoutes = renderWorldSvg(w, { layers: { roads: false, seaRoutes: false } })
+    expect(withoutRoutes).not.toContain(`stroke="${ROAD_INK}"`)
+    expect(withoutRoutes).not.toContain('stroke-dasharray="8 6"')
   })
 })

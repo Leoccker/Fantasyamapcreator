@@ -43,12 +43,12 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 3. Abra o `connectUrl` retornado pela IA (ex.: `http://localhost:5173/?mcp=http%3A%2F%2F127.0.0.1%3A4175&token=...`) — ou clique no botão **MCP** na barra superior do editor e cole a URL + token.
 4. Acompanhe a IA gerando, esculpindo e posicionando lugares ao vivo (com pulso visual no ponto editado e opção de seguir com a câmera), pause a sincronização quando quiser editar manualmente e retome para a IA continuar sobre a sua edição. `Ctrl+Z` no navegador também desfaz edições recebidas da IA.
 
-## Ferramentas disponíveis (15)
+## Ferramentas disponíveis (16)
 
 - **Ciclo de vida:** `generate_world`, `load_world`, `save_world`, `undo_redo`
 - **Consulta geográfica:** `inspect_world`, `sample_point`, `find_locations`
 - **Escultura e reinos:** `brush_stroke`, `regenerate_kingdoms`, `manage_kingdoms`
-- **Lugares e configurações:** `manage_markers`, `manage_labels`, `update_settings`
+- **Lugares, rotas e configurações:** `manage_markers`, `manage_labels`, `manage_routes` (gera estradas/rotas marítimas, cria entre marcadores ou pontos, lista e remove), `update_settings`
 - **Visualização e tempo real:** `render_preview` (PNG inline / exporta `.png` ou `.svg`), `live_preview` (inicia/para o canal local de sincronização com o navegador)
 
 ## Exemplo de prompt para a IA
