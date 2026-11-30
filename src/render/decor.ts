@@ -9,6 +9,7 @@ import { MAP_FONT } from './fonts'
 import { INK, PAPER } from './palette'
 import { makePath } from './path'
 import { drawPlaces, haloText, type PlacesState } from './places'
+import { drawRoutes } from './routes'
 
 export interface DecorState extends PlacesState {
   /** Frame margin in map units (see view.framePad). */
@@ -21,6 +22,7 @@ const BACKDROP_ALPHA = 0.8 // paper behind the scale bar and compass, so they re
 const MOUNT_TINT = 'rgba(110, 70, 30, 0.10)' // frame margin, a touch darker than the map, like a mount
 
 export function drawAnnotations(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+  drawRoutes(ctx, w, o.layers, o.selection)
   if (o.layers.grid) drawGrid(ctx, w)
   drawPlaces(ctx, w, o)
   const unit = Math.min(w.width, w.height) / 1000

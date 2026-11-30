@@ -17,6 +17,8 @@ export const LAYERS = {
   relief: 'Relevo e vegetação',
   tint: 'Cores dos reinos',
   borders: 'Fronteiras',
+  roads: 'Estradas e trilhas',
+  seaRoutes: 'Rotas marítimas',
   markers: 'Marcadores',
   labels: 'Rótulos',
   grid: 'Grade',
@@ -34,6 +36,8 @@ export const DEFAULT_LAYERS: Layers = {
   relief: true,
   tint: false, // kingdom colors over the biome watercolor get muddy; off until asked for
   borders: true,
+  roads: true,
+  seaRoutes: true,
   markers: true,
   labels: true,
   grid: false,

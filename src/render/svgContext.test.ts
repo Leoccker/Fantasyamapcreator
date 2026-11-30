@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { generate } from '../core/generate'
-import { addLabel, addMarker, patchItem } from '../core/items'
+import { addLabel, addMarker, addRoute, patchItem } from '../core/items'
+import { generateRoads } from '../core/routes'
 import { PathData } from './path'
+import { ROAD_INK, SEA_ROUTE_INK } from './palette'
 import { asCanvas, esc, SvgContext } from './svgContext'
 
 // Node has no Path2D; the recorder only needs it to exist (it reads paths back through makePath).
@@ -92,5 +94,27 @@ describe('gravador SVG', () => {
     expect(tags(out, /<g /g)).toBe(tags(out, /<\/g>/g))
     expect(out).toContain('font-style="italic"')
     expect(out).toContain('rotate(')
+  })
+
+  it('inclui traços de estradas e rotas marítimas com a camada ligada e omite quando desligada', async () => {
+    const { DEFAULT_LAYERS } = await import('./draw')
+    const { drawAnnotations } = await import('./decor')
+    let w = generateRoads(generate({ seed: 'svg-rotas', width: 600, height: 400, continents: 2, waterPct: 50, cellCount: 1500, kingdoms: 3 }))
+    w = addRoute(w, 'sea', [20, 20, 80, 40, 140, 30])![0]
+
+    const on = new SvgContext(2)
+    drawAnnotations(asCanvas(on), w, { layers: { ...DEFAULT_LAYERS, roads: true, seaRoutes: true }, textReady: true, pad: 0 })
+    const xmlOn = on.body() + on.defsXml()
+    expect(xmlOn).not.toMatch(/NaN|undefined|Infinity/)
+    expect(tags(xmlOn, /<g /g)).toBe(tags(xmlOn, /<\/g>/g))
+    expect(xmlOn).toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOn).toContain('stroke-dasharray="8 6"')
+    expect(SEA_ROUTE_INK).toContain('rgba(')
+
+    const off = new SvgContext(2)
+    drawAnnotations(asCanvas(off), w, { layers: { ...DEFAULT_LAYERS, roads: false, seaRoutes: false }, textReady: true, pad: 0 })
+    const xmlOff = off.body() + off.defsXml()
+    expect(xmlOff).not.toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOff).not.toContain('stroke-dasharray="8 6"')
   })
 })
