@@ -152,6 +152,7 @@ export function App() {
   const liveSync = useLiveSync({
     onRemoteWorld: applyRemoteWorld,
     onConflict: (msg) => say(msg, true),
+    getCurrentWorld: () => worldRef.current,
   })
 
   /** Replaces the map with a new one (generate/import): history belongs to the old map. */

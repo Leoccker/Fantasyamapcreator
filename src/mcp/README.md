@@ -39,9 +39,11 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
    ```bash
    npm run dev
    ```
-2. Peça à IA para chamar `live_preview` com `{ "action": "start" }` (ou configure `MAP_MCP_LIVE_PORT=4175`).
-3. Abra o `connectUrl` retornado pela IA (ex.: `http://localhost:5173/?mcp=http%3A%2F%2F127.0.0.1%3A4175&token=...`) — ou clique no botão **MCP** na barra superior do editor e cole a URL + token.
-4. Acompanhe a IA gerando, esculpindo e posicionando lugares ao vivo (com pulso visual no ponto editado e opção de seguir com a câmera), pause a sincronização quando quiser editar manualmente e retome para a IA continuar sobre a sua edição. `Ctrl+Z` no navegador também desfaz edições recebidas da IA.
+2. Abra o link padrão **`http://localhost:5173`** (uma aba já aberta funciona normalmente — não precisa abrir outro link nem colar token).
+3. Quando o servidor MCP sobe (ou quando a IA chama `live_preview`), a aba aberta em `http://localhost:5173` detecta o servidor automaticamente e começa a sincronizar:
+   - Se o MCP ainda não tem mapa carregado, a aba envia automaticamente o mapa que já está aberto nela para a IA editar.
+   - Se o MCP gera ou edita o mapa, a aba aberta atualiza ao vivo (com pulso visual e opção de seguir com a câmera). `Ctrl+Z` no navegador desfaz edições recebidas da IA.
+   - Para desativar o live-preview automático ao iniciar o MCP, defina `MAP_MCP_LIVE_PORT=off`.
 
 ## Ferramentas disponíveis (16)
 

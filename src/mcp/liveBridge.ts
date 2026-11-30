@@ -1,13 +1,17 @@
 // Local HTTP + SSE bridge on 127.0.0.1 for real-time bidirectional sync between MapSession and the browser editor.
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import type { LiveHealthResponse, LivePushRequest, LivePushResponse, LiveWorldEvent } from '../core/liveProtocol'
 import { parseWorld, serializeWorld } from '../core/world'
 import type { MapSession, SessionChangeEvent } from './session'
 
 export const DEFAULT_LIVE_PORT = 4175
 export const DEFAULT_APP_URL = 'http://localhost:5173'
+export const LIVE_DISCOVERY_FILE = path.join(os.tmpdir(), 'fantasy-map-creator-live.json')
 const MAX_BODY_BYTES = 20 * 1024 * 1024 // 20 MB safety cap for huge maps + custom icons
 const HEARTBEAT_MS = 25_000
 const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i
@@ -21,6 +25,8 @@ export interface LiveBridgeStartOptions {
   appUrl?: string
   /** If true (default), falls back to an ephemeral port when the preferred port is busy. */
   fallbackToEphemeral?: boolean
+  /** Arquivo local de autodescoberta para o editor em localhost conectar automaticamente; null desabilita. */
+  discoveryFile?: string | null
 }
 
 export interface LiveBridgeStatus {
@@ -73,11 +79,14 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export class LiveBridge {
   private server: http.Server | null = null
   private clients = new Set<ServerResponse>()
+  private clientWaiters = new Set<() => void>()
   private unsubSession: (() => void) | null = null
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private activePort: number | null = null
   private activeToken: string | null = null
   private activeAppUrl: string
+  private discoveryPath: string | null = null
+  private onProcessExit: (() => void) | null = null
 
   constructor(
     private readonly session: MapSession,
@@ -154,10 +163,68 @@ export class LiveBridge {
     }, HEARTBEAT_MS)
     this.heartbeat.unref()
 
+    // Publica arquivo local de autodescoberta para abas já abertas no link padrão (exceto testes efêmeros port: 0).
+    const disc = opts.discoveryFile === undefined ? (preferredPort !== 0 ? LIVE_DISCOVERY_FILE : null) : opts.discoveryFile
+    if (disc) this.writeDiscovery(disc)
+
     return this.status()
   }
 
+  /** Aguarda até `timeoutMs` pela conexão de uma aba já aberta (resolve imediatamente se já houver cliente). */
+  waitForClient(timeoutMs = 2500): Promise<boolean> {
+    if (this.clients.size > 0) return Promise.resolve(true)
+    if (!this.server || timeoutMs <= 0) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      const done = (connected: boolean) => {
+        clearTimeout(timer)
+        this.clientWaiters.delete(onConnect)
+        resolve(connected)
+      }
+      const onConnect = () => done(true)
+      const timer = setTimeout(() => done(this.clients.size > 0), timeoutMs)
+      timer.unref()
+      this.clientWaiters.add(onConnect)
+    })
+  }
+
+  private writeDiscovery(filePath: string): void {
+    try {
+      const payload = JSON.stringify({
+        url: `http://127.0.0.1:${this.activePort}`,
+        port: this.activePort,
+        token: this.activeToken,
+        appUrl: this.activeAppUrl,
+        pid: process.pid,
+      })
+      const tmp = `${filePath}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, payload, { mode: 0o600 })
+      fs.renameSync(tmp, filePath)
+      this.discoveryPath = filePath
+      this.onProcessExit = () => this.clearDiscovery()
+      process.once('exit', this.onProcessExit)
+    } catch {
+      // autodescoberta é melhor-esforço; falha em FS não impede o bridge
+    }
+  }
+
+  private clearDiscovery(): void {
+    const p = this.discoveryPath
+    this.discoveryPath = null
+    if (this.onProcessExit) {
+      process.off('exit', this.onProcessExit)
+      this.onProcessExit = null
+    }
+    if (!p) return
+    try {
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8')) as { pid?: number }
+      if (raw.pid === process.pid) fs.unlinkSync(p)
+    } catch {
+      // já removido ou pertence a outro processo
+    }
+  }
+
   async stop(): Promise<void> {
+    this.clearDiscovery()
     if (this.heartbeat) {
       clearInterval(this.heartbeat)
       this.heartbeat = null
@@ -170,6 +237,7 @@ export class LiveBridge {
       if (!client.writableEnded) client.end()
     }
     this.clients.clear()
+    this.clientWaiters.clear()
 
     const srv = this.server
     this.server = null
@@ -269,6 +337,7 @@ export class LiveBridge {
       })
       res.flushHeaders?.()
       this.clients.add(res)
+      for (const notify of [...this.clientWaiters]) notify()
 
       const initial: LiveWorldEvent = {
         rev: this.session.rev,

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
 import { addMarker } from '../core/items'
@@ -179,6 +182,35 @@ describe('LiveBridge', () => {
       expect(staleBody).toEqual({ ok: true, rev: 5, conflict: true })
     } finally {
       sse.close()
+    }
+  })
+
+  it('publishes discovery metadata, resolves waitForClient when a tab connects, and cleans up on stop', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-disc-'))
+    const discFile = path.join(dir, 'live.json')
+    const session = new MapSession()
+    const bridge = new LiveBridge(session, 'http://localhost:5173')
+    bridges.push(bridge)
+
+    try {
+      const status = await bridge.start({ port: 0, discoveryFile: discFile })
+      const saved = JSON.parse(fs.readFileSync(discFile, 'utf8'))
+      expect(saved).toMatchObject({ url: status.url, token: status.token, pid: process.pid })
+
+      // waitForClient resolves as soon as an SSE tab attaches
+      const waitPromise = bridge.waitForClient(2000)
+      const sse = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}`)
+      try {
+        expect(await waitPromise).toBe(true)
+        expect(bridge.status().clients).toBe(1)
+      } finally {
+        sse.close()
+      }
+
+      await bridge.stop()
+      expect(fs.existsSync(discFile)).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

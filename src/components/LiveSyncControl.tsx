@@ -60,8 +60,7 @@ export function LiveSyncControl({ live, onPushCurrent }: LiveSyncControlProps) {
         </summary>
         <div className="pop-body live-pop">
           <p className="hint">
-            Sincroniza edições em tempo real entre a IA (MCP) e este editor. Peça à IA para executar{' '}
-            <code>live_preview</code> ou inicie o MCP com <code>MAP_MCP_LIVE_PORT=4175</code>.
+            Sincroniza edições em tempo real entre a IA (MCP) e este editor. Abas abertas em <code>localhost</code> conectam automaticamente quando o MCP está ativo (ou conecte manualmente abaixo).
           </p>
 
           {live.error && (
