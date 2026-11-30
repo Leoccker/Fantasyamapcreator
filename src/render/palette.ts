@@ -2,6 +2,8 @@ import { Biome, type LandBiome } from '../core/biomes'
 
 export const PAPER = '#f1e4c3'
 export const INK = '#3b2a1a'
+/** Deep maritime ink for sea/ocean labels. */
+export const SEA_INK = '#2c4657'
 export const WATER_TINT = 'rgba(96, 122, 128, 0.20)'
 export const RIVER = '#4a6378'
 export const TREE_FILL = '#c9c79a'

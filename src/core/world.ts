@@ -4,9 +4,10 @@
 import { BIOME_COUNT, biomeSet, CLASSIC_BIOMES, isPaintable, isWaterBiome, NO_BIOME, type LandBiome } from './biomes'
 import { deriveFeatures } from './features'
 import { ICON_LIMITS, isIconSrc, MARKER_KINDS, type CustomIcon, type MarkerKind } from './icons'
+import { NAME_CULTURES, type NameCulture } from './names'
 import { CORNERS, DEFAULT_SETTINGS, GRID_TYPES, SETTINGS_LIMITS, type MapSettings } from './settings'
 
-export const WORLD_VERSION = 7
+export const WORLD_VERSION = 8
 
 /** Cells from source to mouth. The last cell is where it ends: ocean, lake, or the river it joins. */
 export interface River {
@@ -46,11 +47,23 @@ export interface State {
   color: string
   /** Id of the capital's marker, or null. */
   capital: number | null
+  /** Syllable table used for this kingdom's generated names; omitted = classic. */
+  culture?: NameCulture
   /** Set only on generated items; any hand edit removes it, so "Gerar reinos" knows what it may replace. */
   auto?: true
 }
 
 export { MARKER_KINDS, type MarkerKind } from './icons'
+
+export const LABEL_STYLES = ['normal', 'kingdom', 'sea', 'region'] as const
+export type LabelStyle = (typeof LABEL_STYLES)[number]
+
+export const LABEL_STYLE_NAMES: Record<LabelStyle, string> = {
+  normal: 'Padrão',
+  kingdom: 'Reino (espaçado)',
+  sea: 'Mar (itálico)',
+  region: 'Região (itálico espaçado)',
+}
 
 /** A point of interest, stored by position (not cell) so it survives terrain edits. */
 export interface Marker {
@@ -65,7 +78,7 @@ export interface Marker {
   auto?: true
 }
 
-/** Free text on the map. size is in map units (it scales with the map), rotation in degrees. */
+/** Free text on the map. size is in map units (it scales with the map), rotation in degrees, curve in -100..100. */
 export interface Label {
   id: number
   text: string
@@ -73,11 +86,15 @@ export interface Label {
   y: number
   size: number
   rotation: number
+  /** Typographic style (omitted = 'normal'). */
+  style?: LabelStyle
+  /** Arc curvature from -100 (smiles up) to +100 (arches up); 0 or omitted = straight. */
+  curve?: number
   auto?: true
 }
 
 /** Caps for untrusted files and for the editors. */
-export const TEXT_LIMITS = { name: 120, notes: 2000, label: 200, labelSize: [4, 200], items: 5000, states: 1000 } as const
+export const TEXT_LIMITS = { name: 120, notes: 2000, label: 200, labelSize: [4, 200], labelCurve: [-100, 100], items: 5000, states: 1000 } as const
 
 export interface World {
   version: number
@@ -255,14 +272,29 @@ function parsePlaces(o: Record<string, unknown>, version: number, n: number, wid
       ...auto(r, name),
     }
   })
-  const labels = list(o.labels, 'labels', TEXT_LIMITS.items, (r, name): Label => ({
-    id: uniqueId(r.id, `${name}.id`, nextId - 1),
-    text: str(r.text, `${name}.text`, TEXT_LIMITS.label),
-    ...pos(r, name),
-    size: range(r.size, `${name}.size`, ...TEXT_LIMITS.labelSize),
-    rotation: range(r.rotation, `${name}.rotation`, -360, 360),
-    ...auto(r, name),
-  }))
+  const labels = list(o.labels, 'labels', TEXT_LIMITS.items, (r, name): Label => {
+    let style: LabelStyle | undefined
+    if (r.style !== undefined) {
+      if (typeof r.style !== 'string' || !LABEL_STYLES.includes(r.style as LabelStyle))
+        throw new WorldParseError(`${name}.style deve ser ${LABEL_STYLES.join(', ')}.`)
+      if (r.style !== 'normal') style = r.style as LabelStyle
+    }
+    let curve: number | undefined
+    if (r.curve !== undefined) {
+      const c = Math.round(range(r.curve, `${name}.curve`, ...TEXT_LIMITS.labelCurve))
+      if (c !== 0) curve = c
+    }
+    return {
+      id: uniqueId(r.id, `${name}.id`, nextId - 1),
+      text: str(r.text, `${name}.text`, TEXT_LIMITS.label),
+      ...pos(r, name),
+      size: range(r.size, `${name}.size`, ...TEXT_LIMITS.labelSize),
+      rotation: range(r.rotation, `${name}.rotation`, -360, 360),
+      ...(style === undefined ? {} : { style }),
+      ...(curve === undefined ? {} : { curve }),
+      ...auto(r, name),
+    }
+  })
 
   const markerIds = new Set(markers.map((m) => m.id))
   const stateIds = new Set<number>()
@@ -274,7 +306,20 @@ function parsePlaces(o: Record<string, unknown>, version: number, n: number, wid
     const color = r.color.toLowerCase() // files saved by older MCP builds may have uppercase hex
     const capital = r.capital === null ? null : int(r.capital, `${name}.capital`, 1, 1e9)
     if (capital !== null && !markerIds.has(capital)) throw new WorldParseError(`${name}.capital aponta para um marcador que não existe.`)
-    return { id, name: str(r.name, `${name}.name`, TEXT_LIMITS.name), color, capital, ...auto(r, name) }
+    let culture: NameCulture | undefined
+    if (r.culture !== undefined) {
+      if (typeof r.culture !== 'string' || !NAME_CULTURES.includes(r.culture as NameCulture))
+        throw new WorldParseError(`${name}.culture deve ser ${NAME_CULTURES.join(', ')}.`)
+      culture = r.culture as NameCulture
+    }
+    return {
+      id,
+      name: str(r.name, `${name}.name`, TEXT_LIMITS.name),
+      color,
+      capital,
+      ...(culture === undefined ? {} : { culture }),
+      ...auto(r, name),
+    }
   })
 
   const raw = numArray(o.stateId, 'stateId', n)

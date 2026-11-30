@@ -1,8 +1,9 @@
-import { BIOME_NAMES, LAND_BIOMES, type Biome } from '../core/biomes'
-import type { Brush } from '../core/brush'
 import { useRef } from 'react'
+import { BIOME_NAMES, LAND_BIOMES, NO_BIOME, type Biome } from '../core/biomes'
+import type { Brush } from '../core/brush'
 import { ICON_LIMITS, type CustomIcon } from '../core/icons'
 import { RADIUS_MIN } from '../core/mapSize'
+import { formatDistanceKm, formatGridCells, formatTravelDays, TRAVEL_SPEEDS_KM_PER_DAY, type MeasureResult } from '../core/measure'
 import type { State } from '../core/world'
 import { IconPicker } from './IconPicker'
 import { toolDef, TOOLS, type Tool } from './tools'
@@ -18,9 +19,25 @@ interface Props {
   icons: CustomIcon[]
   onUploadIcon(file: File): void
   onDeleteIcon(id: number): void
+  measurement: MeasureResult | null
+  measurePointCount: number
+  onClearMeasure(): void
 }
 
-export function ToolPanel({ tool, onTool, brush, onBrush, maxRadius, states, icons, onUploadIcon, onDeleteIcon }: Props) {
+export function ToolPanel({
+  tool,
+  onTool,
+  brush,
+  onBrush,
+  maxRadius,
+  states,
+  icons,
+  onUploadIcon,
+  onDeleteIcon,
+  measurement,
+  measurePointCount,
+  onClearMeasure,
+}: Props) {
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
@@ -35,6 +52,32 @@ export function ToolPanel({ tool, onTool, brush, onBrush, maxRadius, states, ico
           </button>
         ))}
       </div>
+      {controls.includes('measure') && (
+        <div className="measure-box" role="status" aria-live="polite">
+          {measurement && measurement.units > 0 ? (
+            <dl className="measure-list">
+              <dt>Distância</dt>
+              <dd>{formatDistanceKm(measurement.km)}</dd>
+              <dt>Grade</dt>
+              <dd>{formatGridCells(measurement.cells, measurement.gridType)}</dd>
+              <dt title={`${TRAVEL_SPEEDS_KM_PER_DAY.foot} km/dia`}>A pé</dt>
+              <dd>{formatTravelDays(measurement.days.foot)}</dd>
+              <dt title={`${TRAVEL_SPEEDS_KM_PER_DAY.horse} km/dia`}>A cavalo</dt>
+              <dd>{formatTravelDays(measurement.days.horse)}</dd>
+              <dt title={`${TRAVEL_SPEEDS_KM_PER_DAY.ship} km/dia`}>De barco</dt>
+              <dd>{formatTravelDays(measurement.days.ship)}</dd>
+            </dl>
+          ) : (
+            <p className="hint">Clique em pontos do mapa ou arraste para medir distâncias e tempos de viagem.</p>
+          )}
+          {measurePointCount > 0 && (
+            <button type="button" onClick={onClearMeasure}>
+              Limpar medição
+            </button>
+          )}
+          <p className="hint">Clique para somar trechos; arraste para medir direto. Botão direito ou Esc limpa; Backspace desfaz o último ponto.</p>
+        </div>
+      )}
       {controls.includes('radius') && (
         <label>
           <span>Raio: {brush.radius}</span>
@@ -48,16 +91,20 @@ export function ToolPanel({ tool, onTool, brush, onBrush, maxRadius, states, ico
         </label>
       )}
       {controls.includes('biome') && (
-        <label>
-          Bioma
-          <select value={brush.biome} onChange={(e) => onBrush({ ...brush, biome: Number(e.target.value) as Biome })}>
-            {LAND_BIOMES.map((b) => (
-              <option key={b} value={b}>
-                {BIOME_NAMES[b]}
-              </option>
-            ))}
-          </select>
-        </label>
+        <>
+          <label>
+            Bioma
+            <select value={brush.biome} onChange={(e) => onBrush({ ...brush, biome: Number(e.target.value) as Biome | typeof NO_BIOME })}>
+              {LAND_BIOMES.map((b) => (
+                <option key={b} value={b}>
+                  {BIOME_NAMES[b]}
+                </option>
+              ))}
+              <option value={NO_BIOME}>Apagar bioma (automático do clima)</option>
+            </select>
+          </label>
+          <p className="hint">Botão direito ou Shift: apaga a pintura e volta ao bioma do clima.</p>
+        </>
       )}
       {controls.includes('state') && (
         <>

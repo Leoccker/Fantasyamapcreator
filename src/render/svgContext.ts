@@ -14,6 +14,7 @@ interface DrawState {
   font: string
   textAlign: CanvasTextAlign
   textBaseline: CanvasTextBaseline
+  letterSpacing: string
   dash: number[]
   /** Accumulated scale, for getTransform().a. */
   k: number
@@ -44,6 +45,7 @@ export class SvgContext implements DrawState {
   font = '10px sans-serif'
   textAlign: CanvasTextAlign = 'start'
   textBaseline: CanvasTextBaseline = 'alphabetic'
+  letterSpacing = '0px'
   dash: number[] = []
   k: number
   groups = 0
@@ -68,8 +70,8 @@ export class SvgContext implements DrawState {
   }
 
   save() {
-    const { fillStyle, strokeStyle, lineWidth, globalAlpha, lineJoin, lineCap, font, textAlign, textBaseline, dash, k, groups } = this
-    this.stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, lineJoin, lineCap, font, textAlign, textBaseline, dash, k, groups })
+    const { fillStyle, strokeStyle, lineWidth, globalAlpha, lineJoin, lineCap, font, textAlign, textBaseline, letterSpacing, dash, k, groups } = this
+    this.stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, lineJoin, lineCap, font, textAlign, textBaseline, letterSpacing, dash, k, groups })
     this.groups = 0
   }
   restore() {
@@ -144,6 +146,24 @@ export class SvgContext implements DrawState {
   strokeText(t: string, x: number, y: number) {
     this.out.push(`<text x="${fmt(x)}" y="${fmt(y)}"${this.textAttrs()} fill="none"${this.strokeAttrs()}>${esc(t)}</text>`)
   }
+  /** Proportional serif advance-width estimate so curved/tracked labels lay out consistently without a browser. */
+  measureText(t: string): { width: number } {
+    const sizeMatch = /([\d.]+)px/.exec(this.font)
+    const size = sizeMatch ? Number(sizeMatch[1]) : 10
+    const spMatch = /^(-?[\d.]+)px$/.exec(this.letterSpacing.trim())
+    const spacing = spMatch ? Number(spMatch[1]) : 0
+    const chars = [...t]
+    let width = 0
+    for (const ch of chars) {
+      if (ch === ' ') width += size * 0.28
+      else if (/[iltfjI1.,':;!|íìîï]/u.test(ch)) width += size * 0.3
+      else if (/[mwMWQOGDHUNÆŒ]/u.test(ch)) width += size * 0.72
+      else if (/[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]/u.test(ch)) width += size * 0.6
+      else width += size * 0.48
+    }
+    if (chars.length > 1 && spacing) width += (chars.length - 1) * spacing
+    return { width }
+  }
   drawImage(img: HTMLImageElement, x: number, y: number, w: number, h: number) {
     // shortcut: each marker repeats its icon's data URL; use <defs> + <use> if maps with many uploaded-icon markers get heavy.
     this.out.push(`<image xlink:href="${esc(img.src)}" ${this.box(x, y, w, h)}${this.globalAlpha < 1 ? ` opacity="${this.globalAlpha}"` : ''}/>`)
@@ -180,6 +200,8 @@ export class SvgContext implements DrawState {
     let a = m ? ` font-size="${fmt(Number(m[2]))}" font-family="${esc(m[3])}"${m[1] ? ' font-style="italic"' : ''}` : ''
     if (ANCHOR[this.textAlign]) a += ` text-anchor="${ANCHOR[this.textAlign]}"`
     if (BASELINE[this.textBaseline]) a += ` dominant-baseline="${BASELINE[this.textBaseline]}"`
+    const sp = /^(-?[\d.]+)px$/.exec(this.letterSpacing.trim())
+    if (sp && Math.abs(Number(sp[1])) > 1e-3) a += ` letter-spacing="${fmt(Number(sp[1]))}"`
     return a
   }
 }

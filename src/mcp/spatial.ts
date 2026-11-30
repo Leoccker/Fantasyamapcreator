@@ -2,8 +2,9 @@
 import { Biome, BIOME_NAMES, isPaintable, isWaterBiome, relAltitude, type LandBiome } from '../core/biomes'
 import { clamp } from '../core/math'
 import { getMesh, isLand } from '../core/mesh'
+import type { NameCulture } from '../core/names'
 import { inBox, overlayBoxes, type Corner, type OverlayBox } from '../core/settings'
-import { POINT_DECIMALS, round, type World } from '../core/world'
+import { POINT_DECIMALS, round, type LabelStyle, type World } from '../core/world'
 
 export type BiomeKey = keyof typeof Biome
 
@@ -55,6 +56,7 @@ export interface WorldSummary {
     id: number
     name: string
     color: string
+    culture: NameCulture
     capitalId: number | null
     capitalName: string | null
     capitalPos: { x: number; y: number } | null
@@ -78,7 +80,7 @@ export interface WorldSummary {
   labels: {
     total: number
     truncated: boolean
-    items: { id: number; text: string; x: number; y: number; size: number; rotation: number }[]
+    items: { id: number; text: string; x: number; y: number; size: number; rotation: number; style: LabelStyle; curve: number }[]
   }
 }
 
@@ -151,6 +153,7 @@ export function inspectWorld(w: World): WorldSummary {
       id: st.id,
       name: st.name,
       color: st.color,
+      culture: st.culture ?? 'classic',
       capitalId: st.capital,
       capitalName: cap?.name ?? null,
       capitalPos: cap ? { x: cap.x, y: cap.y } : null,
@@ -239,6 +242,8 @@ export function inspectWorld(w: World): WorldSummary {
         y: l.y,
         size: l.size,
         rotation: l.rotation,
+        style: l.style ?? 'normal',
+        curve: l.curve ?? 0,
       })),
     },
   }

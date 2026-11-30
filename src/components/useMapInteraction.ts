@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { NO_BIOME } from '../core/biomes'
 import type { Brush } from '../core/brush'
 import { removeItem, type Sel } from '../core/items'
+import type { MeasurePoint } from '../core/measure'
 import type { World } from '../core/world'
 import { createBrushOverlay } from '../render/brushOverlay'
 import type { Layers } from '../render/draw'
+import { createMeasureOverlay } from '../render/measureOverlay'
 import type { Renderer } from '../render/renderer'
 import { centerOn, HOME, screenToWorld, transform, zoomAt, type View } from '../render/view'
 import { placeItem } from './gestures/place'
@@ -29,6 +32,10 @@ export interface MapInteractionOptions {
   layers: Layers
   /** Frame margin around the map, in map units (see view.framePad). */
   pad: number
+  /** Called as the ruler's points or live cursor change, so the side panel can mirror the readout. */
+  onMeasure?(points: MeasurePoint[], cursor: MeasurePoint | null): void
+  /** Incrementing this clears any active ruler path. */
+  measureReset?: number
 }
 
 const WHEEL_ZOOM = 0.0015 // zoom per wheel pixel
@@ -36,6 +43,7 @@ const LINE_PX = 33 // Firefox reports mouse wheel notches in lines (deltaMode 1)
 const PAGE_PX = 400
 const KEY_PAN = 60 // CSS px per arrow key press
 const KEY_ZOOM = 1.25
+const MEASURE_DRAG_PX = 5
 // Arrow key -> pan direction (the map moves the opposite way to the view).
 const KEY_PANS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }
 
@@ -47,9 +55,21 @@ const KEY_PANS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRig
  */
 export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>, rendererRef: RefObject<Renderer | null>, opts: MapInteractionOptions) {
   const [brushOverlay] = useState(createBrushOverlay)
+  const [measureOverlay] = useState(createMeasureOverlay)
   const live = useRef(opts)
   live.current = opts
   const view = useRef<View>(HOME)
+  const measureRef = useRef<{ points: MeasurePoint[]; cursor: MeasurePoint | null; locked: boolean }>({ points: [], cursor: null, locked: false })
+
+  const syncMeasure = useCallback(
+    (points: MeasurePoint[], cursor: MeasurePoint | null, locked: boolean) => {
+      measureRef.current = { points, cursor, locked }
+      measureOverlay.setState(points.length ? { points: [...points], cursor, settings: live.current.world.settings } : null)
+      live.current.onMeasure?.([...points], cursor)
+      rendererRef.current?.draw(view.current)
+    },
+    [measureOverlay, rendererRef],
+  )
 
   // Both read only refs, so they are stable and the listener effect below can use them.
   const zoomBy = useCallback(
@@ -80,6 +100,22 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
   }, [opts.world.points, rendererRef])
 
   useEffect(() => rendererRef.current?.addOverlay(brushOverlay.overlay), [rendererRef, brushOverlay])
+  useEffect(() => rendererRef.current?.addOverlay(measureOverlay.overlay), [rendererRef, measureOverlay])
+
+  // Clear ruler when leaving the ruler tool or when "Limpar medição" is clicked.
+  useEffect(() => {
+    if (opts.tool !== 'measure' || opts.measureReset) {
+      if (measureRef.current.points.length || measureRef.current.cursor) syncMeasure([], null, false)
+    }
+  }, [opts.tool, opts.measureReset, syncMeasure])
+
+  // Refresh the on-canvas ruler callout if scale or grid settings change while a ruler line is visible.
+  useEffect(() => {
+    const m = measureRef.current
+    if (!m.points.length) return
+    measureOverlay.setState({ points: [...m.points], cursor: m.cursor, settings: opts.world.settings })
+    rendererRef.current?.draw(view.current)
+  }, [opts.world.settings, measureOverlay, rendererRef])
 
   const { focus } = opts
   useEffect(() => {
@@ -96,11 +132,11 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     let pan: { x: number; y: number } | null = null
     let gesture: Gesture | null = null
     let button = -1 // the mouse button that started the current pan/gesture
-    let shrinking = false // the current stroke takes cells away from the brush's kingdom
-    // The kingdom brush shrinks its kingdom with the right button, or Shift for pens and touchpads.
+    let shrinking = false // right-click / Shift: shrinks kingdom or erases painted biome
+    // Kingdom and biome brushes support alternate-erase with the right button, or Shift for pens and touchpads.
     const shrinks = (e: PointerEvent) => {
       const def = toolDef(live.current.tool)
-      return def.kind === 'stroke' && def.brush === 'kingdom' && (e.button === 2 || e.shiftKey)
+      return def.kind === 'stroke' && (def.brush === 'kingdom' || def.brush === 'biome') && (e.button === 2 || e.shiftKey)
     }
 
     const redraw = () => rendererRef.current?.draw(view.current)
@@ -133,7 +169,13 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       if (!e || panning || def.kind !== 'stroke') brushOverlay.setCursor(null)
       else {
         const [x, y] = toWorld(e)
-        brushOverlay.setCursor({ x, y, r: live.current.brush.radius, dashed: shrinking || (!gesture && e.shiftKey && shrinks(e)) })
+        const b = live.current.brush
+        const erasing =
+          shrinking ||
+          (!gesture && e.shiftKey && shrinks(e)) ||
+          (def.brush === 'biome' && b.biome === NO_BIOME) ||
+          (def.brush === 'kingdom' && b.state === 0)
+        brushOverlay.setCursor({ x, y, r: b.radius, dashed: erasing })
       }
       canvas.style.cursor = pan ? 'grabbing' : panning ? 'grab' : def.kind === 'select' ? 'default' : 'crosshair'
       redraw()
@@ -141,6 +183,26 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     const endGesture = (commit: boolean) => {
       gesture?.end(commit)
       gesture = null
+    }
+
+    const startMeasure = (x: number, y: number): Gesture => {
+      const cur = measureRef.current
+      const basePoints = cur.locked ? [{ x, y }] : [...cur.points, { x, y }]
+      let last: MeasurePoint = { x, y }
+      let dragged = false
+      syncMeasure(basePoints, null, false)
+      return {
+        move(mx, my) {
+          if (!dragged && Math.hypot(mx - x, my - y) >= MEASURE_DRAG_PX * env.worldPerPx()) dragged = true
+          last = { x: mx, y: my }
+          syncMeasure(basePoints, last, false)
+        },
+        end(commit) {
+          if (!commit) return syncMeasure([], null, false)
+          if (dragged) syncMeasure([...basePoints, last], null, true)
+          else syncMeasure(basePoints, last, false)
+        },
+      }
     }
 
     const onWheel = (e: WheelEvent) => {
@@ -159,11 +221,15 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       if (e.button === 1 || (e.button === 0 && (space || def.kind === 'view'))) {
         e.preventDefault() // no middle-button autoscroll
         pan = { x: e.clientX, y: e.clientY }
+      } else if (def.kind === 'measure' && e.button === 2 && !space) {
+        syncMeasure([], null, false)
+        return
       } else if (e.button === 0 || (e.button === 2 && !space && shrinks(e))) {
         const [x, y] = toWorld(e)
         shrinking = shrinks(e)
         if (def.kind === 'stroke') gesture = startStroke(env, def.brush, x, y, shrinking)
         else if (def.kind === 'select') gesture = startSelect(env, x, y)
+        else if (def.kind === 'measure') gesture = startMeasure(x, y)
         // A click on the frame margin or beside the sheet must not create an item off the map.
         else if (def.kind === 'place' && x >= 0 && y >= 0 && x <= live.current.world.width && y <= live.current.world.height)
           placeItem(env, def.place, x, y)
@@ -178,7 +244,12 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       if (pan) {
         view.current = { ...view.current, x: view.current.x + e.clientX - pan.x, y: view.current.y + e.clientY - pan.y }
         pan = { x: e.clientX, y: e.clientY }
-      } else if (gesture) gesture.move(...toWorld(e))
+      } else if (gesture) {
+        gesture.move(...toWorld(e))
+      } else if (toolDef(live.current.tool).kind === 'measure' && measureRef.current.points.length > 0 && !measureRef.current.locked) {
+        const [x, y] = toWorld(e)
+        syncMeasure(measureRef.current.points, { x, y }, false)
+      }
       refresh(e)
     }
 
@@ -189,6 +260,13 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       pan = null
       endGesture(e.type === 'pointerup')
       refresh(e)
+    }
+
+    const onLeave = () => {
+      if (toolDef(live.current.tool).kind === 'measure' && measureRef.current.points.length > 0 && !measureRef.current.locked) {
+        syncMeasure(measureRef.current.points, null, false)
+      }
+      refresh(null)
     }
 
     // Space-pan only when the map or the page itself has focus, so Space still presses a focused button.
@@ -206,15 +284,20 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
 
     // Keys on the focused canvas: the keyboard path for navigating the map.
     const onCanvasKey = (e: KeyboardEvent) => {
-      const { selection, world } = live.current
+      const { selection, world, tool } = live.current
       if (KEY_PANS[e.key]) {
         const [dx, dy] = KEY_PANS[e.key]
         view.current = { ...view.current, x: view.current.x + dx * KEY_PAN, y: view.current.y + dy * KEY_PAN }
       } else if (e.key === '+' || e.key === '=') step('in')
       else if (e.key === '-') step('out')
       else if (e.key === '0') step('home')
-      else if (e.key === 'Escape') endGesture(false)
-      else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && selection.type !== 'state') {
+      else if (e.key === 'Escape') {
+        endGesture(false)
+        if (tool === 'measure') syncMeasure([], null, false)
+      } else if (e.key === 'Backspace' && tool === 'measure' && measureRef.current.points.length > 0) {
+        const next = measureRef.current.points.slice(0, -1)
+        syncMeasure(next, next.length ? measureRef.current.cursor : null, false)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && selection.type !== 'state') {
         live.current.onCommit(removeItem(world, selection), 'Removido.')
         live.current.onSelect(null)
       } else return
@@ -228,9 +311,9 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       [canvas, 'pointermove', onMove as EventListener],
       [canvas, 'pointerup', onUp as EventListener],
       [canvas, 'pointercancel', onUp as EventListener],
-      [canvas, 'pointerleave', () => refresh(null)],
+      [canvas, 'pointerleave', onLeave],
       [canvas, 'keydown', onCanvasKey as EventListener],
-      [canvas, 'contextmenu', (e) => e.preventDefault()], // the right button shrinks kingdoms
+      [canvas, 'contextmenu', (e) => e.preventDefault()], // right button erases/shrinks or clears ruler
       [window, 'keydown', onSpace as EventListener],
       [window, 'keyup', onSpace as EventListener],
       [window, 'blur', onBlur],
@@ -240,7 +323,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       for (const [t, type, fn] of listeners) t.removeEventListener(type, fn)
       endGesture(false)
     }
-  }, [canvasRef, rendererRef, brushOverlay, zoomBy, step])
+  }, [canvasRef, rendererRef, brushOverlay, syncMeasure, zoomBy, step])
 
   /** For the on-map zoom buttons: the same steps as the keys, then a repaint. */
   return {

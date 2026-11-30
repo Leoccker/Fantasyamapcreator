@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from './generate'
 import { ICON_LIMITS } from './icons'
-import { addIcon, addLabel, addMarker, addState, hitTest, itemExists, markerKindName, moveItem, patchItem, removeIcon, removeItem } from './items'
+import { addIcon, addLabel, addMarker, addState, hitTest, itemExists, markerKindName, moveItem, patchItem, removeIcon, removeItem, rerollStateNames } from './items'
+import { NAME_CULTURES } from './names'
+import { parseWorld, serializeWorld } from './world'
 
 const w = generate({ seed: 'itens', width: 800, height: 500, continents: 2, waterPct: 50, cellCount: 2000, kingdoms: 3 })
 
@@ -54,12 +56,47 @@ describe('itens', () => {
     expect(out.labels.find((l) => l.id === sel.id)).toMatchObject({ x: 0, y: w.height, size: 200, rotation: -90 })
   })
 
-  it('reinos não são apagados; um reino novo ganha id e cor próprios', () => {
+  it('reino pode ser excluído (limpando suas terras); um reino novo ganha id, cor e cultura próprios', () => {
     const st = w.states[0]
-    expect(removeItem(w, { type: 'state', id: st.id })).toBe(w)
+    const removed = removeItem(w, { type: 'state', id: st.id })
+    expect(removed.states.some((s) => s.id === st.id)).toBe(false)
+    expect(removed.stateId.some((id) => id === st.id)).toBe(false)
+    expect(parseWorld(serializeWorld(removed))).toEqual(removed)
+
     const [out, sel] = addState(w)
     expect(sel.id).toBe(Math.max(...w.states.map((s) => s.id)) + 1)
     expect(w.states.map((s) => s.color)).not.toContain(out.states.at(-1)!.color)
+    expect(NAME_CULTURES).toContain(out.states.at(-1)!.culture)
+  })
+
+  it('cultura de nomes do reino pode ser alterada e sorteada para reino, rótulo e povoados', () => {
+    const st = w.states[0]
+    const withCulture = patchItem(w, { type: 'state', id: st.id }, { culture: 'nordic' })
+    expect(withCulture.states[0].culture).toBe('nordic')
+    const rerolled = rerollStateNames(withCulture, st.id, 1)
+    expect(rerolled.states[0].name).not.toBe(st.name)
+    expect(rerolled.labels.some((l) => l.text === rerolled.states[0].name)).toBe(true)
+    const oldCap = w.markers.find((m) => m.id === st.capital)!
+    const newCap = rerolled.markers.find((m) => m.id === st.capital)!
+    expect(newCap.name).not.toBe(oldCap.name)
+    expect(w.states[0].name).toBe(st.name) // immutable
+  })
+
+  it('rótulo em água nasce em estilo mar; curvatura e estilo funcionam no patch e no clique', () => {
+    const ocean = w.biome.findIndex((b) => b === 0)
+    const [withSea] = addLabel(w, w.points[2 * ocean], w.points[2 * ocean + 1])
+    expect(withSea.labels.at(-1)!.style).toBe('sea')
+
+    const [a, sel] = addLabel(w, 400, 250)
+    const curved = patchItem(a, sel, { text: 'Cordilheira do Sul', style: 'kingdom', curve: 60, size: 24 })
+    expect(curved.labels.at(-1)).toMatchObject({ style: 'kingdom', curve: 60 })
+    // Midpoint stays at (400, 250), so clicking midpoint hits
+    expect(hitTest(curved, 400, 250, 0)).toEqual(sel)
+    // Clearing back to straight/normal removes optional fields cleanly
+    const plain = patchItem(curved, sel, { style: 'normal', curve: 0 })
+    expect(plain.labels.at(-1)).not.toHaveProperty('style')
+    expect(plain.labels.at(-1)).not.toHaveProperty('curve')
+    expect(patchItem(plain, sel, { style: 'normal', curve: 0 })).toBe(plain)
   })
 
   it('clique acha marcador, depois rótulo girado, depois o reino', () => {

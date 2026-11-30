@@ -130,6 +130,24 @@ describe('pincel de bioma', () => {
   it('repintar o mesmo bioma sobre células já pintadas não conta como edição', () => {
     expect(commitSession(stroke(painted, 'biome', [at(inland)]))).toBeNull()
   })
+
+  it('borracha de bioma (NO_BIOME ou shrink) remove o override e restaura o bioma automático do clima', () => {
+    const erasedByOption = commitSession(stroke(painted, 'biome', [at(inland)], { ...brush, biome: NO_BIOME }))!
+    expect(erasedByOption).not.toBeNull()
+    expect(erasedByOption.biomeOverride).toEqual(w.biomeOverride)
+    expect(erasedByOption.biome).toEqual(w.biome)
+    expect(erasedByOption.rivers).toBe(painted.rivers)
+
+    // Right-click / Shift (shrink = true) erases even when a normal biome is selected in the brush
+    const s = startSession(painted, 'biome', true)
+    strokeTo(s, ...at(inland), brush)
+    const erasedByShrink = commitSession(s)!
+    expect(erasedByShrink.biomeOverride).toEqual(w.biomeOverride)
+    expect(erasedByShrink.biome).toEqual(w.biome)
+
+    // Erasing unpainted land is a no-op
+    expect(commitSession(stroke(w, 'biome', [at(inland)], { ...brush, biome: NO_BIOME }))).toBeNull()
+  })
 })
 
 describe('histórico', () => {

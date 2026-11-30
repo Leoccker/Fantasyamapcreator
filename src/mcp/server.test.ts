@@ -286,4 +286,43 @@ describe('MCP server end-to-end', () => {
     expect(session.world!.markers.length).toBe(beforeCount)
     expect(session.world!.markers.some((m) => m.name === 'Fantasma')).toBe(false)
   })
+
+  it('supports biome eraser, kingdom culture/remove, and styled/curved labels via MCP', async () => {
+    const { client, session } = await setupClient()
+    await client.callTool({ name: 'generate_world', arguments: { seed: 'mcp-new', size: 'small', kingdoms: 2 } })
+    const st = session.world!.states[0]
+
+    // Culture update
+    const updated = parseTextContent(
+      await client.callTool({ name: 'manage_kingdoms', arguments: { action: 'update', id: st.id, culture: 'dwarven' } }),
+    )
+    expect(updated.kingdom.culture).toBe('dwarven')
+
+    // Styled + curved label
+    const lbl = parseTextContent(
+      await client.callTool({
+        name: 'manage_labels',
+        arguments: { operations: [{ action: 'add', x: 200, y: 150, text: 'Mar do Sul', style: 'sea', curve: 40 }] },
+      }),
+    )
+    expect(lbl.results[0].ok).toBe(true)
+    expect(session.world!.labels.at(-1)).toMatchObject({ style: 'sea', curve: 40 })
+
+    // Paint biome then erase it back to automatic climate
+    const land = parseTextContent(await client.callTool({ name: 'find_locations', arguments: { terrain: 'land', limit: 1 } }))
+    const pt = land.locations[0]
+    await client.callTool({ name: 'brush_stroke', arguments: { tool: 'biome', biome: 'Desert', points: [{ x: pt.x, y: pt.y }], radius: 30 } })
+    expect(session.world!.biomeOverride.some((b) => b !== 255)).toBe(true)
+    const erased = parseTextContent(
+      await client.callTool({ name: 'brush_stroke', arguments: { tool: 'biome', biome: 'auto', points: [{ x: pt.x, y: pt.y }], radius: 40 } }),
+    )
+    expect(erased.changed).toBe(true)
+    expect(session.world!.biomeOverride.every((b) => b === 255)).toBe(true)
+
+    // Remove kingdom
+    const removed = parseTextContent(await client.callTool({ name: 'manage_kingdoms', arguments: { action: 'remove', id: st.id } }))
+    expect(removed.changed).toBe(true)
+    expect(session.world!.states.some((s) => s.id === st.id)).toBe(false)
+    expect(session.world!.stateId.some((id) => id === st.id)).toBe(false)
+  })
 })

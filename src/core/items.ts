@@ -4,9 +4,20 @@ import { clamp } from './math'
 import { KINGDOM_COLORS, stateCenter } from './kingdoms'
 import { iconDef, isIconSrc, ICON_LIMITS, type CustomIcon } from './icons'
 import { getMesh } from './mesh'
-import { makeNamer, type NameKind } from './names'
+import { makeNamer, NAME_CULTURES, type NameCulture, type NameKind } from './names'
 import { rngFor } from './rng'
-import { POINT_DECIMALS, round, TEXT_LIMITS, type Label, type Marker, type MarkerKind, type State, type World } from './world'
+import {
+  LABEL_STYLES,
+  POINT_DECIMALS,
+  round,
+  TEXT_LIMITS,
+  type Label,
+  type LabelStyle,
+  type Marker,
+  type MarkerKind,
+  type State,
+  type World,
+} from './world'
 
 export type Sel = { type: 'state' | 'marker' | 'label'; id: number }
 
@@ -45,17 +56,38 @@ export function withoutAuto<T extends { auto?: true }>(x: T): T {
 const wrapDegrees = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180
 const takenNames = (w: World) => [...w.states.map((s) => s.name), ...w.markers.map((m) => m.name), ...w.labels.map((l) => l.text)]
 /** A fresh name for new item `id`, seeded by the map and the id, unique on this map. */
-const nameFor = (w: World, id: string | number, kind: NameKind) => makeNamer(rngFor(w.seed, `name:${id}`), takenNames(w))(kind)
+const nameFor = (w: World, id: string | number, kind: NameKind, culture?: NameCulture) =>
+  makeNamer(rngFor(w.seed, `name:${id}`), takenNames(w), culture)(kind)
 const onMap = (w: World, x: number, y: number) => ({
   x: round(clamp(x, 0, w.width), POINT_DECIMALS),
   y: round(clamp(y, 0, w.height), POINT_DECIMALS),
 })
 
+/** Extra letter-spacing fraction of font size for each label style (shared by renderer and hit-test). */
+export function labelTracking(style?: LabelStyle): number {
+  if (style === 'kingdom') return 0.22
+  if (style === 'region') return 0.14
+  if (style === 'sea') return 0.08
+  return 0
+}
+
+/** Total arc sweep angle in radians for a label curve in [-100, 100]. */
+export function labelArcAngle(curve?: number): number {
+  return ((curve ?? 0) / 100) * ((2 * Math.PI) / 3)
+}
+
+/** Kingdom owning map point (x, y), or undefined if unclaimed / water. */
+export function stateAt(w: World, x: number, y: number): State | undefined {
+  const sid = w.stateId[getMesh(w).delaunay.find(x, y)]
+  return sid ? w.states.find((s) => s.id === sid) : undefined
+}
+
 /** A new marker of `kind`, or drawn with uploaded icon `iconId` (ignored if that icon is gone). */
 export function addMarker(w: World, kind: MarkerKind, x: number, y: number, iconId?: number): [World, Sel] {
   const id = w.nextId
   const custom = w.icons.find((i) => i.id === iconId)
-  const name = custom ? custom.name : iconDef(kind).named ? nameFor(w, id, 'city') : iconDef(kind).name
+  const culture = stateAt(w, x, y)?.culture
+  const name = custom ? custom.name : iconDef(kind).named ? nameFor(w, id, 'city', culture) : iconDef(kind).name
   const m: Marker = { id, kind, ...onMap(w, x, y), name, notes: '', ...(custom && { icon: custom.id }) }
   return [{ ...w, markers: [...w.markers, m], nextId: id + 1 }, { type: 'marker', id }]
 }
@@ -88,7 +120,14 @@ function withoutIcon(m: Marker): Marker {
 export function addLabel(w: World, x: number, y: number): [World, Sel] {
   const id = w.nextId
   const onWater = isWaterBiome(w.biome[getMesh(w).delaunay.find(x, y)])
-  const l: Label = { id, text: onWater ? nameFor(w, id, 'sea') : 'Novo rótulo', ...onMap(w, x, y), size: DEFAULT_LABEL_SIZE, rotation: 0 }
+  const l: Label = {
+    id,
+    text: onWater ? nameFor(w, id, 'sea') : 'Novo rótulo',
+    ...onMap(w, x, y),
+    size: DEFAULT_LABEL_SIZE,
+    rotation: 0,
+    ...(onWater ? { style: 'sea' as const } : {}),
+  }
   return [{ ...w, labels: [...w.labels, l], nextId: id + 1 }, { type: 'label', id }]
 }
 
@@ -97,13 +136,43 @@ export function addState(w: World): [World, Sel] {
   const id = Math.max(0, ...w.states.map((s) => s.id)) + 1
   const used = new Set(w.states.map((s) => s.color))
   const color = KINGDOM_COLORS.find((c) => !used.has(c)) ?? KINGDOM_COLORS[id % KINGDOM_COLORS.length]
-  const s: State = { id, name: nameFor(w, `state:${id}`, 'state'), color, capital: null }
+  const usedCultures = new Set(w.states.map((s) => s.culture).filter(Boolean))
+  const culture = NAME_CULTURES.find((c) => !usedCultures.has(c)) ?? NAME_CULTURES[(id - 1) % NAME_CULTURES.length]
+  const s: State = { id, name: nameFor(w, `state:${id}`, 'state', culture), color, capital: null, culture }
   return [{ ...w, states: [...w.states, s] }, { type: 'state', id }]
+}
+
+/**
+ * Generates fresh names in the kingdom's culture for the kingdom itself, any label matching its old name,
+ * and named settlement markers inside its territory (or linked as its capital). One undo step.
+ */
+export function rerollStateNames(w: World, stateId: number, salt = 0): World {
+  const st = w.states.find((s) => s.id === stateId)
+  if (!st) return w
+  const culture = st.culture ?? 'classic'
+  const mesh = getMesh(w)
+  const ownedSettlementIds = new Set<number>()
+  for (const m of w.markers) {
+    if (!iconDef(m.kind).named) continue
+    if (m.id === st.capital || w.stateId[mesh.delaunay.find(m.x, m.y)] === stateId) ownedSettlementIds.add(m.id)
+  }
+  const taken = [
+    ...w.states.filter((s) => s.id !== stateId).map((s) => s.name),
+    ...w.markers.filter((m) => !ownedSettlementIds.has(m.id)).map((m) => m.name),
+    ...w.labels.filter((l) => l.text !== st.name).map((l) => l.text),
+  ]
+  const namer = makeNamer(rngFor(w.seed, `reroll:${stateId}:${culture}:${salt}`), taken, culture)
+  const newName = namer('state')
+  const states = w.states.map((s) => (s.id === stateId ? withoutAuto({ ...s, name: newName }) : s))
+  const labels = w.labels.map((l) => (l.text === st.name ? withoutAuto({ ...l, text: newName }) : l))
+  const markers = w.markers.map((m) => (ownedSettlementIds.has(m.id) ? withoutAuto({ ...m, name: namer('city') }) : m))
+  return { ...w, states, labels, markers }
 }
 
 /** For markers, `icon: 0` means "back to the kind's own icon". */
 export type Patch = Partial<
-  Pick<Marker, 'name' | 'notes' | 'kind' | 'x' | 'y'> & { icon: number } & Pick<Label, 'text' | 'size' | 'rotation'> & Pick<State, 'color' | 'capital'>
+  Pick<Marker, 'name' | 'notes' | 'kind' | 'x' | 'y'> & { icon: number } & Pick<Label, 'text' | 'size' | 'rotation' | 'style' | 'curve'> &
+    Pick<State, 'color' | 'capital' | 'culture'>
 >
 
 /** Clamps/rounds positions, sizes and angles and caps text lengths. */
@@ -113,10 +182,13 @@ function normalize(w: World, p: Patch): Patch {
   if (p.y !== undefined) n.y = onMap(w, 0, p.y).y
   if (p.size !== undefined) n.size = Math.round(clamp(p.size, ...TEXT_LIMITS.labelSize))
   if (p.rotation !== undefined) n.rotation = Math.round(wrapDegrees(p.rotation))
+  if (p.curve !== undefined) n.curve = Math.round(clamp(p.curve, ...TEXT_LIMITS.labelCurve))
+  if (p.style !== undefined && !LABEL_STYLES.includes(p.style)) delete n.style
   if (p.name !== undefined) n.name = p.name.slice(0, TEXT_LIMITS.name)
   if (p.notes !== undefined) n.notes = p.notes.slice(0, TEXT_LIMITS.notes)
   if (p.text !== undefined) n.text = p.text.slice(0, TEXT_LIMITS.label)
   if (p.color !== undefined) n.color = p.color.toLowerCase() // parseWorld only accepts lowercase
+  if (p.culture !== undefined && !NAME_CULTURES.includes(p.culture)) delete n.culture
   return n
 }
 
@@ -127,6 +199,13 @@ function update<T extends { id: number; auto?: true }>(items: T[], id: number, p
   if (!old || !changed?.length) return items
   const next = withoutAuto({ ...old, ...Object.fromEntries(changed.map((f) => [f, p[f]])) })
   return items.map((it) => (it === old ? next : it))
+}
+
+function cleanLabel(l: Label): Label {
+  const copy = { ...l }
+  if (copy.style === 'normal') delete copy.style
+  if (copy.curve === 0) delete copy.curve
+  return copy
 }
 
 /**
@@ -145,27 +224,35 @@ export function patchItem(w: World, sel: Sel, patch: Patch): World {
     return { ...w, markers: markers.map((m) => (m.icon === 0 ? withoutIcon(m) : m)) }
   }
   if (sel.type === 'label') {
-    const labels = update(w.labels, sel.id, p, ['text', 'size', 'rotation', 'x', 'y'])
-    return labels === w.labels ? w : { ...w, labels }
+    const old = w.labels.find((l) => l.id === sel.id)
+    if (p.style === 'normal' && old?.style === undefined) delete p.style
+    if (p.curve === 0 && old?.curve === undefined) delete p.curve
+    const labels = update(w.labels, sel.id, p, ['text', 'size', 'rotation', 'style', 'curve', 'x', 'y'])
+    return labels === w.labels ? w : { ...w, labels: labels.map((l) => (l.id === sel.id ? cleanLabel(l) : l)) }
   }
   if (p.capital !== undefined && p.capital !== null && !w.markers.some((m) => m.id === p.capital)) delete p.capital
-  const states = update(w.states, sel.id, p, ['name', 'color', 'capital'])
+  const states = update(w.states, sel.id, p, ['name', 'color', 'capital', 'culture'])
   return states === w.states ? w : { ...w, states }
 }
 
 export const moveItem = (w: World, sel: Sel, x: number, y: number) => patchItem(w, sel, { x, y })
 
-/** Removes a marker or label (kingdoms are never deleted, so their ids stay stable). */
+/** Removes a marker, label, or kingdom (clearing the deleted kingdom's cells to unclaimed land). */
 export function removeItem(w: World, sel: Sel): World {
-  if (sel.type === 'state' || !findItem(w, sel)) return w
+  if (!findItem(w, sel)) return w
+  if (sel.type === 'state') {
+    const stateId = Uint16Array.from(w.stateId)
+    for (let i = 0; i < stateId.length; i++) if (stateId[i] === sel.id) stateId[i] = 0
+    return { ...w, states: w.states.filter((s) => s.id !== sel.id), stateId }
+  }
   if (sel.type === 'label') return { ...w, labels: w.labels.filter((l) => l.id !== sel.id) }
   const states = w.states.map((s) => (s.capital === sel.id ? { ...s, capital: null } : s))
   return { ...w, markers: w.markers.filter((m) => m.id !== sel.id), states }
 }
 
 /**
- * What is under (x, y): markers first (top-most), then labels (rotated box; width estimated from the text,
- * no canvas needed), then the kingdom of the cell. `slop` widens the hit area, in map units.
+ * What is under (x, y): markers first (top-most), then labels (rotated box or curved arc; width estimated from
+ * the text, no canvas needed), then the kingdom of the cell. `slop` widens the hit area, in map units.
  */
 export function hitTest(w: World, x: number, y: number, slop: number, shown = { markers: true, labels: true }): Sel | null {
   for (let k = shown.markers ? w.markers.length - 1 : -1; k >= 0; k--) {
@@ -179,7 +266,21 @@ export function hitTest(w: World, x: number, y: number, slop: number, shown = { 
     const dy = y - l.y
     const lx = dx * Math.cos(a) - dy * Math.sin(a)
     const ly = dx * Math.sin(a) + dy * Math.cos(a)
-    if (Math.abs(lx) <= (l.text.length * l.size * 0.5) / 2 + slop && Math.abs(ly) <= l.size / 2 + slop) return { type: 'label', id: l.id }
+    const chars = Math.max(1, [...l.text].length)
+    const width = chars * l.size * 0.52 + Math.max(0, chars - 1) * l.size * labelTracking(l.style)
+    const theta = labelArcAngle(l.curve)
+    if (Math.abs(theta) < 1e-3 || width < 1) {
+      if (Math.abs(lx) <= width / 2 + slop && Math.abs(ly) <= l.size / 2 + slop) return { type: 'label', id: l.id }
+    } else {
+      const r = width / theta // signed radius; circle center is at (0, r)
+      const sign = Math.sign(r)
+      const absR = Math.abs(r)
+      const distFromCenter = Math.hypot(lx, ly - r)
+      if (Math.abs(distFromCenter - absR) <= l.size / 2 + slop) {
+        const ang = Math.atan2(lx * sign, (r - ly) * sign)
+        if (Math.abs(ang * absR) <= width / 2 + slop) return { type: 'label', id: l.id }
+      }
+    }
   }
   const s = w.stateId[getMesh(w).delaunay.find(x, y)]
   return s && w.states.some((st) => st.id === s) ? { type: 'state', id: s } : null

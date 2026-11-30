@@ -1,14 +1,15 @@
 // The tool table: what each tool is, how the map reacts to it, and which options the panel shows for it.
 import type { BrushTool } from '../core/brush'
 
-export type Tool = 'navigate' | 'select' | BrushTool | 'marker' | 'label'
+export type Tool = 'navigate' | 'select' | 'measure' | BrushTool | 'marker' | 'label'
 
 /** Options shown in the tool panel. */
-export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker'
+export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker' | 'measure'
 
 export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
   | { kind: 'view' } // drag pans
   | { kind: 'select' } // click selects, drag moves markers/labels
+  | { kind: 'measure' } // click/drag measures distances and travel times
   | { kind: 'stroke'; brush: BrushTool } // painted strokes with a live preview
   | { kind: 'place'; place: 'marker' | 'label' } // a click adds an item
 )
@@ -16,6 +17,7 @@ export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
 export const TOOLS: ToolDef[] = [
   { id: 'navigate', label: 'Navegar', kind: 'view', controls: [] },
   { id: 'select', label: 'Selecionar', kind: 'select', controls: [] },
+  { id: 'measure', label: 'Régua', kind: 'measure', controls: ['measure'] },
   { id: 'raise', label: 'Elevar', kind: 'stroke', brush: 'raise', controls: ['radius', 'strength'] },
   { id: 'lower', label: 'Rebaixar', kind: 'stroke', brush: 'lower', controls: ['radius', 'strength'] },
   { id: 'smooth', label: 'Suavizar', kind: 'stroke', brush: 'smooth', controls: ['radius', 'strength'] },

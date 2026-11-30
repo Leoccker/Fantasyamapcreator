@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { makeNamer } from './names'
+import { Biome } from './biomes'
+import { cultureForGeography, makeNamer, NAME_CULTURES } from './names'
 import { rngFor } from './rng'
 
 describe('nomes', () => {
@@ -22,5 +23,28 @@ describe('nomes', () => {
     const first = makeNamer(rngFor('z', 'n'))('city')
     const again = makeNamer(rngFor('z', 'n'), [first.toUpperCase()])('city')
     expect(again.toLowerCase()).not.toBe(first.toLowerCase())
+  })
+
+  it('cada cultura gera nomes determinísticos, válidos e distintos entre culturas', () => {
+    const samples = new Set<string>()
+    for (const culture of NAME_CULTURES) {
+      const a = makeNamer(rngFor('cult', culture), [], culture)
+      const b = makeNamer(rngFor('cult', culture), [], culture)
+      const stateName = a('state')
+      expect(stateName).toBe(b('state'))
+      expect(stateName.trim().length).toBeGreaterThan(2)
+      expect(a('city').trim().length).toBeGreaterThan(2)
+      expect(a('sea').trim().length).toBeGreaterThan(4)
+      samples.add(stateName)
+    }
+    expect(samples.size).toBe(NAME_CULTURES.length)
+  })
+
+  it('escolhe cultura coerente com a geografia do reino', () => {
+    expect(cultureForGeography(Biome.Snow, 0.1)).toBe('nordic')
+    expect(cultureForGeography(Biome.Forest, 0.1)).toBe('elven')
+    expect(cultureForGeography(Biome.Desert, 0.1)).toBe('desert')
+    expect(cultureForGeography(Biome.Grassland, 0.5)).toBe('dwarven')
+    expect(cultureForGeography(Biome.Swamp, 0.1)).toBe('celtic')
   })
 })
