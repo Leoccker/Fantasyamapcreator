@@ -63,7 +63,7 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
       <h3>Rotas</h3>
       <ul>
         {routes.map((r) =>
-          row({ type: 'route', id: r.id }, r.name || `${ROUTE_KIND_NAMES[r.kind]} #${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>),
+          row({ type: 'route', id: r.id }, r.name || `#${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>),
         )}
       </ul>
       <h3>Rótulos</h3>

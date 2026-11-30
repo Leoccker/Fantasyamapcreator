@@ -128,8 +128,15 @@ describe('itens', () => {
     // Clique perto do segmento acha a rota; longe não acha.
     expect(hitTest(withRoad, 150, 103, 2)).toEqual(sel)
     expect(hitTest(withRoad, 150, 150, 2)).not.toEqual(sel)
-    // Camada oculta ignora a rota.
+    // Camada oculta ignora a rota (terrestre e marítima).
     expect(hitTest(withRoad, 150, 100, 2, { markers: true, labels: true, roads: false, seaRoutes: true })).not.toEqual(sel)
+    const [withSea, seaSel] = addRoute(withRoad, 'sea', [20, 20, 80, 20])!
+    expect(hitTest(withSea, 50, 20, 2, { markers: true, labels: true, roads: true, seaRoutes: true })).toEqual(seaSel)
+    expect(hitTest(withSea, 50, 20, 2, { markers: true, labels: true, roads: true, seaRoutes: false })).not.toEqual(seaSel)
+
+    // Rejeita coordenadas NaN / Infinity
+    expect(addRoute(w, 'road', [10, NaN, 50, 50])).toBeNull()
+    expect(addRoute(w, 'road', [10, 10, Infinity, 50])).toBeNull()
 
     // Editar tipo e nome
     const patched = patchItem(withRoad, sel, { name: 'Via Imperial', routeKind: 'trail' })

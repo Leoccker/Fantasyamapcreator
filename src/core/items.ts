@@ -147,7 +147,10 @@ export function addRoute(w: World, kind: RouteKind, rawPoints: readonly number[]
   }
   const pts: number[] = []
   for (let i = 0; i < rawPoints.length && pts.length < TEXT_LIMITS.routePoints * 2; i += 2) {
-    const { x, y } = onMap(w, rawPoints[i], rawPoints[i + 1])
+    const rx = rawPoints[i]
+    const ry = rawPoints[i + 1]
+    if (!Number.isFinite(rx) || !Number.isFinite(ry)) return null
+    const { x, y } = onMap(w, rx, ry)
     if (pts.length >= 2 && pts[pts.length - 2] === x && pts[pts.length - 1] === y) continue
     pts.push(x, y)
   }

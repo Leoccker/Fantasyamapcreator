@@ -2,13 +2,19 @@
 // Roda em drawAnnotations (fora do cache pesado) usando apenas chamadas suportadas pelo SvgContext.
 import { sameSel, type Sel } from '../core/items'
 import { findRiverCrossings, type RiverCrossing } from '../core/routes'
-import type { Route, World } from '../core/world'
+import type { Route, RouteKind, World } from '../core/world'
 import { smooth } from './coast'
 import type { Layers } from './draw'
 import { INK, PAPER, ROAD_INK, SEA_ROUTE_INK, TRAIL_INK } from './palette'
 import { makePath } from './path'
 
 const SELECTED = '#9c2f1f'
+
+export const ROUTE_STYLE: Record<RouteKind, { color: string; width: number; dash: number[]; haloWidth: number; haloAlpha: number }> = {
+  road: { color: ROAD_INK, width: 1.8, dash: [], haloWidth: 3.2, haloAlpha: 0.55 },
+  trail: { color: TRAIL_INK, width: 1.2, dash: [4, 3.5], haloWidth: 2.2, haloAlpha: 0.45 },
+  sea: { color: SEA_ROUTE_INK, width: 1.25, dash: [8, 6], haloWidth: 0, haloAlpha: 0 },
+}
 
 type RouteGeom = { pts: number[]; path: Path2D }
 const routeGeomMemo = new WeakMap<Route, RouteGeom>()
@@ -43,51 +49,32 @@ function worldCrossings(w: World): RiverCrossing[] {
 }
 
 function strokeRoute(ctx: CanvasRenderingContext2D, r: Route, geom: RouteGeom, selected: boolean, px: number) {
-  const baseW = r.kind === 'road' ? 1.8 : r.kind === 'trail' ? 1.2 : 1.25
+  const st = ROUTE_STYLE[r.kind]
 
   if (selected) {
     ctx.save()
     ctx.setLineDash([])
     ctx.strokeStyle = SELECTED
     ctx.globalAlpha = 0.45
-    ctx.lineWidth = baseW + 3.5 * px
+    ctx.lineWidth = st.width + 3.5 * px
     ctx.stroke(geom.path)
     ctx.restore()
   }
 
-  if (r.kind === 'road') {
-    ctx.save()
+  ctx.save()
+  if (st.haloWidth > 0) {
     ctx.setLineDash([])
     ctx.strokeStyle = PAPER
-    ctx.globalAlpha = 0.55
-    ctx.lineWidth = 3.2
+    ctx.globalAlpha = st.haloAlpha
+    ctx.lineWidth = st.haloWidth
     ctx.stroke(geom.path)
     ctx.globalAlpha = 1
-    ctx.strokeStyle = ROAD_INK
-    ctx.lineWidth = 1.8
-    ctx.stroke(geom.path)
-    ctx.restore()
-  } else if (r.kind === 'trail') {
-    ctx.save()
-    ctx.setLineDash([])
-    ctx.strokeStyle = PAPER
-    ctx.globalAlpha = 0.45
-    ctx.lineWidth = 2.2
-    ctx.stroke(geom.path)
-    ctx.globalAlpha = 1
-    ctx.setLineDash([4, 3.5])
-    ctx.strokeStyle = TRAIL_INK
-    ctx.lineWidth = 1.2
-    ctx.stroke(geom.path)
-    ctx.restore()
-  } else {
-    ctx.save()
-    ctx.setLineDash([8, 6])
-    ctx.strokeStyle = SEA_ROUTE_INK
-    ctx.lineWidth = 1.25
-    ctx.stroke(geom.path)
-    ctx.restore()
   }
+  ctx.setLineDash(st.dash)
+  ctx.strokeStyle = st.color
+  ctx.lineWidth = st.width
+  ctx.stroke(geom.path)
+  ctx.restore()
 
   if (selected && r.points.length >= 4) {
     const ends = [

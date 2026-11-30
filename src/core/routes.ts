@@ -1,6 +1,6 @@
 // Estradas e rotas marítimas: pathfinding determinístico na malha, geração automática sem trechos duplicados
 // e utilitários geométricos (distância, cruzamento de rios para pontes). Tudo puro, sem DOM.
-import { isWaterBiome, relAltitude } from './biomes'
+import { relAltitude } from './biomes'
 import { MinHeap } from './heap'
 import { clamp } from './math'
 import { getMesh, isLand, type Mesh } from './mesh'
@@ -22,7 +22,52 @@ export interface RiverCrossing {
   riverWidth: number
 }
 
-const edgeKey = (a: number, b: number) => (a < b ? `${a}:${b}` : `${b}:${a}`)
+const edgeKey = (a: number, b: number, n: number) => (a < b ? a * n + b : b * n + a)
+const cellDist = (pts: Float32Array, a: number, b: number) => Math.hypot(pts[2 * a] - pts[2 * b], pts[2 * a + 1] - pts[2 * b + 1])
+
+/** Junta trechos consecutivos [x0, y0, ...] removendo o vértice duplicado na emenda. */
+export function stitchRouteLegs(legs: readonly (readonly number[])[]): number[] {
+  const out: number[] = []
+  for (const leg of legs) {
+    if (leg.length < 2) continue
+    const start = out.length >= 2 && leg[0] === out[out.length - 2] && leg[1] === out[out.length - 1] ? 2 : 0
+    for (let i = start; i < leg.length; i++) out.push(leg[i])
+  }
+  return out
+}
+
+const compMemo = new WeakMap<Uint8Array, { points: Float32Array; comp: Int32Array }>()
+
+/** Componentes conexos terra/água por célula (memoizado por `w.biome` + `w.points`). Permite rejeição O(1) de caminhos impossíveis. */
+function getComponents(w: World): Int32Array {
+  const cached = compMemo.get(w.biome)
+  if (cached && cached.points === w.points) return cached.comp
+  const mesh = getMesh(w)
+  const comp = new Int32Array(mesh.n).fill(-1)
+  const queue = new Int32Array(mesh.n)
+  let id = 0
+  for (let start = 0; start < mesh.n; start++) {
+    if (comp[start] !== -1) continue
+    const land = isLand(w, start)
+    comp[start] = id
+    let head = 0
+    let tail = 0
+    queue[tail++] = start
+    while (head < tail) {
+      const u = queue[head++]
+      for (let e = mesh.nOff[u]; e < mesh.nOff[u + 1]; e++) {
+        const v = mesh.nIdx[e]
+        if (comp[v] === -1 && isLand(w, v) === land) {
+          comp[v] = id
+          queue[tail++] = v
+        }
+      }
+    }
+    id++
+  }
+  compMemo.set(w.biome, { points: w.points, comp })
+  return comp
+}
 
 /** Distância ao quadrado de um ponto (px, py) até o segmento (ax, ay)-(bx, by). */
 export function distToSegmentSq(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -125,12 +170,14 @@ export function findCellPath(
   start: number,
   goal: number,
   mode: RouteMode,
-  usedEdges?: ReadonlyMap<string, RouteKind>,
+  usedEdges?: ReadonlyMap<number, RouteKind>,
 ): number[] | null {
   const mesh = getMesh(w)
   const ok = (c: number) => (mode === 'land' ? isLand(w, c) : !isLand(w, c))
   if (start < 0 || goal < 0 || !ok(start) || !ok(goal)) return null
   if (start === goal) return [start]
+  const comp = getComponents(w)
+  if (comp[start] !== comp[goal]) return null
 
   const n = mesh.n
   const gScore = new Float64Array(n).fill(Infinity)
@@ -140,8 +187,6 @@ export function findCellPath(
   const gx = w.points[2 * goal]
   const gy = w.points[2 * goal + 1]
   const hScale = usedEdges ? SHARED_EDGE_FACTOR : 1
-
-  const dist = (a: number, b: number) => Math.hypot(w.points[2 * a] - w.points[2 * b], w.points[2 * a + 1] - w.points[2 * b + 1])
 
   gScore[start] = 0
   heap.push(start, Math.hypot(w.points[2 * start] - gx, w.points[2 * start + 1] - gy) * hScale)
@@ -166,8 +211,8 @@ export function findCellPath(
       } else if (touchesLand(w, mesh, j)) {
         factor = SHORE_COST
       }
-      if (usedEdges?.has(edgeKey(i, j))) factor *= SHARED_EDGE_FACTOR
-      const ng = gScore[i] + dist(i, j) * factor
+      if (usedEdges?.has(edgeKey(i, j, n))) factor *= SHARED_EDGE_FACTOR
+      const ng = gScore[i] + cellDist(w.points, i, j) * factor
       if (ng < gScore[j]) {
         gScore[j] = ng
         prev[j] = i
@@ -239,15 +284,15 @@ export function findRoutePath(
 /** Decompõe um conjunto de arestas únicas em cadeias máximas sem sobreposição (quebra em entroncamentos e troca de tipo). */
 function edgesToRoutes(
   w: World,
-  usedEdges: ReadonlyMap<string, RouteKind>,
+  n: number,
+  usedEdges: ReadonlyMap<number, RouteKind>,
   anchors: ReadonlyMap<number, [number, number]>,
   startId: number,
 ): { routes: Route[]; nextId: number } {
-  const adj = new Map<number, { to: number; kind: RouteKind; key: string }[]>()
+  const adj = new Map<number, { to: number; kind: RouteKind; key: number }[]>()
   for (const [key, kind] of usedEdges) {
-    const sep = key.indexOf(':')
-    const a = Number(key.slice(0, sep))
-    const b = Number(key.slice(sep + 1))
+    const a = Math.floor(key / n)
+    const b = key - a * n
     const la = adj.get(a)
     if (la) la.push({ to: b, kind, key })
     else adj.set(a, [{ to: b, kind, key }])
@@ -264,11 +309,11 @@ function edgesToRoutes(
     return list.length !== 2 || list[0].kind !== list[1].kind
   }
 
-  const visited = new Set<string>()
+  const visited = new Set<number>()
   const routes: Route[] = []
   let nextId = startId
 
-  const walk = (start: number, first: { to: number; kind: RouteKind; key: string }) => {
+  const walk = (start: number, first: { to: number; kind: RouteKind; key: number }) => {
     visited.add(first.key)
     const chain = [start, first.to]
     let cur = first.to
@@ -282,7 +327,7 @@ function edgesToRoutes(
     const pts: number[] = []
     for (let k = 0; k < chain.length; k++) {
       const c = chain[k]
-      const anchor = (k === 0 || k === chain.length - 1) ? anchors.get(c) : undefined
+      const anchor = anchors.get(c)
       if (anchor) pushPoint(pts, anchor[0], anchor[1])
       else pushPoint(pts, w.points[2 * c], w.points[2 * c + 1])
     }
@@ -314,6 +359,7 @@ function edgesToRoutes(
  */
 export function generateRoads(w: World): World {
   const mesh = getMesh(w)
+  const n = mesh.n
   const kept = w.routes.filter((r) => !(r.auto && r.kind !== 'sea'))
   const markerById = new Map(w.markers.map((m) => [m.id, m]))
   const anchors = new Map<number, [number, number]>()
@@ -324,31 +370,32 @@ export function generateRoads(w: World): World {
   }
 
   const pairs: { a: number; b: number; kind: 'road' | 'trail'; dist: number }[] = []
-  const seenPair = new Set<string>()
+  const seenPair = new Set<number>()
   const addPair = (a: number, b: number, kind: 'road' | 'trail') => {
     if (a < 0 || b < 0 || a === b) return
-    const key = edgeKey(a, b)
+    const key = edgeKey(a, b, n)
     if (seenPair.has(key)) return
     seenPair.add(key)
-    const dist = Math.hypot(w.points[2 * a] - w.points[2 * b], w.points[2 * a + 1] - w.points[2 * b + 1])
-    pairs.push({ a, b, kind, dist })
+    pairs.push({ a, b, kind, dist: cellDist(w.points, a, b) })
   }
 
   // 1. Capitais de reinos com fronteira terrestre em comum -> estrada principal.
-  const neighborKingdoms = new Set<string>()
-  for (let i = 0; i < mesh.n; i++) {
+  const STATE_STRIDE = 65536
+  const neighborKingdoms = new Set<number>()
+  for (let i = 0; i < n; i++) {
     const si = w.stateId[i]
     if (!si || !isLand(w, i)) continue
     for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
       const j = mesh.nIdx[e]
       const sj = w.stateId[j]
-      if (sj && sj !== si && isLand(w, j)) neighborKingdoms.add(edgeKey(si, sj))
+      if (sj && sj !== si && isLand(w, j)) neighborKingdoms.add(edgeKey(si, sj, STATE_STRIDE))
     }
   }
   const stateById = new Map(w.states.map((s) => [s.id, s]))
-  const borderPairs = [...neighborKingdoms].sort()
+  const borderPairs = [...neighborKingdoms].sort((a, b) => a - b)
   for (const bp of borderPairs) {
-    const [sa, sb] = bp.split(':').map(Number)
+    const sa = Math.floor(bp / STATE_STRIDE)
+    const sb = bp - sa * STATE_STRIDE
     const ca = stateById.get(sa)?.capital
     const cb = stateById.get(sb)?.capital
     const ma = ca != null ? markerById.get(ca) : undefined
@@ -372,12 +419,12 @@ export function generateRoads(w: World): World {
           addPair(capCell, landCellOf(m), m.kind === 'village' ? 'trail' : 'road')
         }
       } else if (inState.length >= 2) {
-        // Reino sem capital: conecta povoados em árvore geradora mínima por proximidade.
+        // Reino sem capital: conecta povoados por ilha/continente via MST.
         connectMstLand(inState.map(landCellOf).filter((c) => c >= 0), w, (a, b) => addPair(a, b, 'trail'))
       }
     }
   } else if (settlements.length >= 2) {
-    // Mapa sem reinos: conecta povoados terrestres entre si.
+    // Mapa sem reinos: conecta povoados terrestres dentro de cada massa de terra.
     connectMstLand(settlements.map(landCellOf).filter((c) => c >= 0), w, (a, b) => addPair(a, b, 'road'))
   }
 
@@ -387,45 +434,56 @@ export function generateRoads(w: World): World {
     return x.dist - y.dist || x.a - y.a || x.b - y.b
   })
 
-  const usedEdges = new Map<string, RouteKind>()
+  const usedEdges = new Map<number, RouteKind>()
   for (const p of pairs) {
     const cells = findCellPath(w, p.a, p.b, 'land', usedEdges)
     if (!cells) continue
     for (let k = 1; k < cells.length; k++) {
-      const key = edgeKey(cells[k - 1], cells[k])
+      const key = edgeKey(cells[k - 1], cells[k], n)
       // Estrada principal prevalece sobre trilha no trecho compartilhado.
       if (usedEdges.get(key) !== 'road') usedEdges.set(key, p.kind)
     }
   }
 
-  const { routes: generated, nextId } = edgesToRoutes(w, usedEdges, anchors, w.nextId)
+  const { routes: generated, nextId } = edgesToRoutes(w, n, usedEdges, anchors, w.nextId)
   if (generated.length === 0 && kept.length === w.routes.length) return w
   return { ...w, routes: [...kept, ...generated], nextId }
 }
 
+/** Roda Prim por componente conexo de terra para não escolher pares impossíveis através de estreitos. */
 function connectMstLand(cells: number[], w: World, onEdge: (a: number, b: number) => void) {
   const unique = [...new Set(cells)]
   if (unique.length < 2) return
-  const connected = [unique[0]]
-  const rest = unique.slice(1)
-  while (rest.length) {
-    let bestR = 0
-    let bestC = connected[0]
-    let bestD = Infinity
-    for (let ri = 0; ri < rest.length; ri++) {
-      const r = rest[ri]
-      for (const c of connected) {
-        const d = Math.hypot(w.points[2 * r] - w.points[2 * c], w.points[2 * r + 1] - w.points[2 * c + 1])
-        if (d < bestD) {
-          bestD = d
-          bestR = ri
-          bestC = c
+  const comp = getComponents(w)
+  const groups = new Map<number, number[]>()
+  for (const c of unique) {
+    const g = groups.get(comp[c])
+    if (g) g.push(c)
+    else groups.set(comp[c], [c])
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const connected = [group[0]]
+    const rest = group.slice(1)
+    while (rest.length) {
+      let bestR = 0
+      let bestC = connected[0]
+      let bestD = Infinity
+      for (let ri = 0; ri < rest.length; ri++) {
+        const r = rest[ri]
+        for (const c of connected) {
+          const d = cellDist(w.points, r, c)
+          if (d < bestD) {
+            bestD = d
+            bestR = ri
+            bestC = c
+          }
         }
       }
+      const chosen = rest.splice(bestR, 1)[0]
+      onEdge(bestC, chosen)
+      connected.push(chosen)
     }
-    const chosen = rest.splice(bestR, 1)[0]
-    onEdge(bestC, chosen)
-    connected.push(chosen)
   }
 }
 
@@ -436,6 +494,7 @@ function connectMstLand(cells: number[], w: World, onEdge: (a: number, b: number
  */
 export function generateSeaRoutes(w: World): World {
   const mesh = getMesh(w)
+  const n = mesh.n
   const kept = w.routes.filter((r) => !(r.auto && r.kind === 'sea'))
   const ports = w.markers
     .filter((m) => m.kind === 'port')
@@ -455,33 +514,16 @@ export function generateSeaRoutes(w: World): World {
     return kept.length === w.routes.length ? w : { ...w, routes: kept }
   }
 
-  // Componentes conexos de água a partir das células dos portos (descarta portos isolados em outro mar/lago).
-  const comp = new Int32Array(mesh.n).fill(-1)
+  // Agrupa portos pelo componente conexo de água (descarta portos isolados em outro mar/lago).
+  const comp = getComponents(w)
   const groups = new Map<number, number[]>()
-  let compId = 0
-  for (const start of portCells) {
-    if (comp[start] !== -1) {
-      groups.get(comp[start])!.push(start)
-      continue
-    }
-    const id = compId++
-    comp[start] = id
-    const queue = [start]
-    for (let q = 0; q < queue.length; q++) {
-      const u = queue[q]
-      for (let e = mesh.nOff[u]; e < mesh.nOff[u + 1]; e++) {
-        const v = mesh.nIdx[e]
-        if (comp[v] === -1 && !isLand(w, v)) {
-          comp[v] = id
-          queue.push(v)
-        }
-      }
-    }
-    groups.set(id, [start])
+  for (const c of portCells) {
+    const g = groups.get(comp[c])
+    if (g) g.push(c)
+    else groups.set(comp[c], [c])
   }
 
-  const usedEdges = new Map<string, RouteKind>()
-  const dist = (a: number, b: number) => Math.hypot(w.points[2 * a] - w.points[2 * b], w.points[2 * a + 1] - w.points[2 * b + 1])
+  const usedEdges = new Map<number, RouteKind>()
 
   // Prim por Dijkstra multi-fonte na malha d'água: conecta sempre o porto desconectado mais próximo por navegação real.
   for (const group of groups.values()) {
@@ -490,9 +532,9 @@ export function generateSeaRoutes(w: World): World {
     const remaining = new Set<number>(group.slice(1))
 
     while (remaining.size > 0) {
-      const cost = new Float64Array(mesh.n).fill(Infinity)
-      const prev = new Int32Array(mesh.n).fill(-1)
-      const done = new Uint8Array(mesh.n)
+      const cost = new Float64Array(n).fill(Infinity)
+      const prev = new Int32Array(n).fill(-1)
+      const done = new Uint8Array(n)
       const heap = new MinHeap()
       for (const s of connected) {
         cost[s] = 0
@@ -511,8 +553,8 @@ export function generateSeaRoutes(w: World): World {
           const j = mesh.nIdx[e]
           if (done[j] || isLand(w, j)) continue
           let factor = touchesLand(w, mesh, j) ? SHORE_COST : 1
-          if (usedEdges.has(edgeKey(i, j))) factor *= SHARED_EDGE_FACTOR
-          const nc = cost[i] + dist(i, j) * factor
+          if (usedEdges.has(edgeKey(i, j, n))) factor *= SHARED_EDGE_FACTOR
+          const nc = cost[i] + cellDist(w.points, i, j) * factor
           if (nc < cost[j]) {
             cost[j] = nc
             prev[j] = i
@@ -522,14 +564,14 @@ export function generateSeaRoutes(w: World): World {
       }
       if (reached < 0) break
       for (let c = reached; prev[c] !== -1; c = prev[c]) {
-        usedEdges.set(edgeKey(c, prev[c]), 'sea')
+        usedEdges.set(edgeKey(c, prev[c], n), 'sea')
       }
       remaining.delete(reached)
       connected.add(reached)
     }
   }
 
-  const { routes: generated, nextId } = edgesToRoutes(w, usedEdges, portByCell, w.nextId)
+  const { routes: generated, nextId } = edgesToRoutes(w, n, usedEdges, portByCell, w.nextId)
   if (generated.length === 0 && kept.length === w.routes.length) return w
   return { ...w, routes: [...kept, ...generated], nextId }
 }
@@ -662,9 +704,4 @@ export function findRiverCrossings(w: World, pts: readonly number[]): RiverCross
     else if (c.riverWidth > dup.riverWidth) dup.riverWidth = c.riverWidth
   }
   return out
-}
-
-/** Verifica se uma célula pertence a algum rio (útil para testes e consultas). */
-export function isWaterCell(w: World, cell: number): boolean {
-  return isWaterBiome(w.biome[cell])
 }

@@ -47,6 +47,7 @@ export function ToolPanel({
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
+  const routeKindRef = useRef<HTMLSelectElement>(null)
   const full = icons.length >= ICON_LIMITS.count
   const uploaded = icons.find((i) => i.id === brush.icon)
   return (
@@ -136,6 +137,7 @@ export function ToolPanel({
           <label>
             Tipo de rota
             <select
+              ref={routeKindRef}
               value={brush.routeKind ?? 'road'}
               onChange={(e) => onBrush({ ...brush, routeKind: e.target.value as RouteKind })}
             >
@@ -148,10 +150,23 @@ export function ToolPanel({
           </label>
           {routePointCount > 0 && (
             <div className="row">
-              <button type="button" disabled={routePointCount < 2} onClick={onFinishRoute}>
+              <button
+                type="button"
+                disabled={routePointCount < 2}
+                onClick={() => {
+                  onFinishRoute()
+                  routeKindRef.current?.focus()
+                }}
+              >
                 Concluir rota
               </button>
-              <button type="button" onClick={onCancelRoute}>
+              <button
+                type="button"
+                onClick={() => {
+                  onCancelRoute()
+                  routeKindRef.current?.focus()
+                }}
+              >
                 Cancelar
               </button>
             </div>

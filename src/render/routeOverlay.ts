@@ -1,14 +1,15 @@
 // Overlay ao vivo da ferramenta de traçar estradas e rotas marítimas (fora do SVG/PNG exportado).
 import type { RouteKind } from '../core/world'
 import { smooth } from './coast'
-import { INK, PAPER, ROAD_INK, SEA_ROUTE_INK, TRAIL_INK } from './palette'
+import { INK, PAPER } from './palette'
 import type { Overlay } from './renderer'
+import { ROUTE_STYLE } from './routes'
 
 export interface RouteOverlayState {
   kind: RouteKind
   anchors: { x: number; y: number }[]
-  /** Trechos já confirmados entre âncoras consecutivas (flat [x0, y0, ...]). */
-  legs: number[][]
+  /** Pontos já costurados dos trechos confirmados (flat [x0, y0, ...]). */
+  points: number[]
   /** Prévia do trecho até o cursor (flat [x0, y0, ...]), ou null. */
   preview: number[] | null
   /** Cursor quando o trecho até ele é inalcançável no modo atual. */
@@ -24,10 +25,6 @@ export interface RouteOverlay {
 
 const ACCENT = '#9c2f1f'
 
-function colorFor(kind: RouteKind): string {
-  return kind === 'road' ? ROAD_INK : kind === 'trail' ? TRAIL_INK : SEA_ROUTE_INK
-}
-
 function strokeFlat(ctx: CanvasRenderingContext2D, pts: number[]) {
   if (pts.length < 4) return
   ctx.beginPath()
@@ -38,47 +35,43 @@ function strokeFlat(ctx: CanvasRenderingContext2D, pts: number[]) {
 
 export function createRouteOverlay(): RouteOverlay {
   let state: RouteOverlayState | null = null
+  let lastPointsRef: number[] | null = null
+  let smoothPoints: number[] = []
+  let lastPreviewRef: number[] | null = null
+  let smoothPreview: number[] | null = null
 
   const overlay: Overlay = (ctx) => {
     if (!state) return
     const px = 1 / ctx.getTransform().a
-    const color = colorFor(state.kind)
+    const st = ROUTE_STYLE[state.kind]
 
     ctx.save()
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
 
-    // Trechos já confirmados
-    if (state.legs.length) {
-      const stitched: number[] = []
-      for (const leg of state.legs) {
-        const start = stitched.length >= 2 && leg[0] === stitched[stitched.length - 2] && leg[1] === stitched[stitched.length - 1] ? 2 : 0
-        for (let i = start; i < leg.length; i++) stitched.push(leg[i])
-      }
-      const sm = smooth({ pts: stitched, closed: false }, 2).pts
+    // Trechos já confirmados (suavizados apenas quando mudam em setState)
+    if (smoothPoints.length >= 4) {
       ctx.setLineDash([])
       ctx.strokeStyle = 'rgba(241, 228, 195, 0.85)'
       ctx.lineWidth = Math.max(3.4, 4.5 * px)
-      strokeFlat(ctx, sm)
-      if (state.kind === 'trail') ctx.setLineDash([4, 3.5])
-      else if (state.kind === 'sea') ctx.setLineDash([8, 6])
-      ctx.strokeStyle = color
-      ctx.lineWidth = Math.max(state.kind === 'road' ? 1.8 : 1.3, 2.2 * px)
-      strokeFlat(ctx, sm)
+      strokeFlat(ctx, smoothPoints)
+      ctx.setLineDash(st.dash)
+      ctx.strokeStyle = st.color
+      ctx.lineWidth = Math.max(st.width, 2.2 * px)
+      strokeFlat(ctx, smoothPoints)
       ctx.setLineDash([])
     }
 
     // Prévia ao vivo até o cursor
-    if (state.preview && state.preview.length >= 4) {
-      const sm = smooth({ pts: state.preview, closed: false }, 2).pts
+    if (smoothPreview && smoothPreview.length >= 4) {
       ctx.strokeStyle = 'rgba(241, 228, 195, 0.7)'
       ctx.lineWidth = Math.max(3, 3.8 * px)
-      strokeFlat(ctx, sm)
+      strokeFlat(ctx, smoothPreview)
       ctx.setLineDash([6 * px, 4 * px])
-      ctx.strokeStyle = color
+      ctx.strokeStyle = st.color
       ctx.globalAlpha = 0.85
       ctx.lineWidth = Math.max(1.5, 2 * px)
-      strokeFlat(ctx, sm)
+      strokeFlat(ctx, smoothPreview)
       ctx.globalAlpha = 1
       ctx.setLineDash([])
     } else if (state.unreachable && state.anchors.length) {
@@ -142,6 +135,21 @@ export function createRouteOverlay(): RouteOverlay {
     overlay,
     setState(s) {
       state = s
+      if (!s) {
+        lastPointsRef = null
+        smoothPoints = []
+        lastPreviewRef = null
+        smoothPreview = null
+        return
+      }
+      if (s.points !== lastPointsRef) {
+        lastPointsRef = s.points
+        smoothPoints = s.points.length >= 4 ? smooth({ pts: s.points, closed: false }, 2).pts : []
+      }
+      if (s.preview !== lastPreviewRef) {
+        lastPreviewRef = s.preview
+        smoothPreview = s.preview && s.preview.length >= 4 ? smooth({ pts: s.preview, closed: false }, 2).pts : null
+      }
     },
   }
 }

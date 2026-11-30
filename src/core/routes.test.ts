@@ -189,4 +189,61 @@ describe('estradas e rotas marítimas', () => {
     expect(out.routes.filter((r) => r.kind === 'sea')).toEqual([])
     expect(findRoutePath(w, 'sea', { x: w.points[2 * inland], y: w.points[2 * inland + 1] }, { x: w.points[2 * coast], y: w.points[2 * coast + 1] })).toBeNull()
   })
+
+  it('conecta cidades em ilhas separadas (sem reinos) e preserva âncora em nó intermediário de grau 2', () => {
+    // Grade 10x6 com duas ilhas horizontais separadas por um estreito de água na linha 3.
+    const cols = 10
+    const rows = 6
+    const n = cols * rows
+    const points = new Float32Array(n * 2)
+    const elevation = new Float32Array(n).fill(0.4)
+    const biome = new Uint8Array(n).fill(Biome.Grassland)
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c
+        points[2 * idx] = 20 + c * 30
+        points[2 * idx + 1] = 20 + r * 30
+        if (r === 2) {
+          elevation[idx] = 0.05
+          biome[idx] = Biome.Ocean
+        }
+      }
+    }
+    let w: World = {
+      ...baseWorld,
+      width: 350,
+      height: 220,
+      seaLevel: 0.2,
+      points,
+      elevation,
+      biome,
+      biomeOverride: new Uint8Array(n).fill(255),
+      rivers: [],
+      stateId: new Uint16Array(n),
+      states: [],
+      markers: [],
+      labels: [],
+      routes: [],
+    }
+    // Ilha superior (linha 1): 3 cidades em linha; a do meio tem deslocamento (+4, +3) da célula para testar âncora grau 2.
+    ;[w] = addMarker(w, 'city', 50, 50)
+    ;[w] = addMarker(w, 'city', 144, 53)
+    ;[w] = addMarker(w, 'city', 230, 50)
+    // Ilha inferior (linha 4): 2 cidades afastadas entre si (mais perto das cidades da ilha de cima através do estreito!).
+    ;[w] = addMarker(w, 'city', 50, 140)
+    ;[w] = addMarker(w, 'city', 230, 140)
+
+    const out = generateRoads(w)
+    // Deve conectar ambas as ilhas (ao menos 2 rotas separadas: 1 na ilha de cima, 1 na ilha de baixo).
+    expect(out.routes.length).toBeGreaterThanOrEqual(2)
+    const hasTopAnchor = out.routes.some((r) => {
+      for (let i = 0; i + 1 < r.points.length; i += 2) {
+        if (r.points[i] === 144 && r.points[i + 1] === 53) return true
+      }
+      return false
+    })
+    expect(hasTopAnchor).toBe(true)
+    const hasBottomRoad = out.routes.some((r) => r.points.some((v, idx) => idx % 2 === 1 && v >= 130))
+    expect(hasBottomRoad).toBe(true)
+  })
 })

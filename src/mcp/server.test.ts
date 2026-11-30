@@ -335,11 +335,15 @@ describe('MCP server end-to-end', () => {
     const before = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
     expect(before.summary.routes.total).toBe(0)
 
-    // generate automático
-    const gen = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'generate' } }))
+    // generate automático só terrestre (scope: 'land')
+    const gen = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'generate', scope: 'land' } }))
     expect(gen.ok).toBe(true)
     expect(gen.total).toBeGreaterThan(0)
     expect(gen.ids.length).toBe(gen.total)
+
+    // scope: 'sea' sem portos não deve devolver ids das estradas terrestres
+    const genSeaEmpty = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'generate', scope: 'sea' } }))
+    expect(genSeaEmpty.ids).toEqual([])
 
     // add entre dois marcadores do mesmo reino
     const st = session.world!.states[0]
@@ -355,11 +359,47 @@ describe('MCP server end-to-end', () => {
     expect(added.route.name).toBe('Atalho do Rei')
     expect(added.route.kind).toBe('trail')
 
+    // add por points com snapToTerrain: true e false
+    const byPointsSnapped = parseTextContent(
+      await client.callTool({
+        name: 'manage_routes',
+        arguments: {
+          action: 'add',
+          kind: 'road',
+          name: 'Estrada por Pontos',
+          points: [
+            { x: cap.x, y: cap.y },
+            { x: other.x, y: other.y },
+          ],
+          snapToTerrain: true,
+        },
+      }),
+    )
+    expect(byPointsSnapped.ok).toBe(true)
+    expect(byPointsSnapped.route.points.length).toBeGreaterThanOrEqual(4)
+
+    const byPointsDirect = parseTextContent(
+      await client.callTool({
+        name: 'manage_routes',
+        arguments: {
+          action: 'add',
+          kind: 'sea',
+          points: [
+            { x: 10, y: 10 },
+            { x: 40, y: 25 },
+          ],
+          snapToTerrain: false,
+        },
+      }),
+    )
+    expect(byPointsDirect.ok).toBe(true)
+    expect(byPointsDirect.route.points).toEqual([10, 10, 40, 25])
+
     // list e inspect_world refletem a contagem
     const listed = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'list' } }))
-    expect(listed.total).toBe(gen.total + 1)
+    expect(listed.total).toBe(gen.total + 3)
     const after = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
-    expect(after.summary.routes.total).toBe(gen.total + 1)
+    expect(after.summary.routes.total).toBe(gen.total + 3)
 
     // remove
     const rem = parseTextContent(await client.callTool({ name: 'manage_routes', arguments: { action: 'remove', id: added.id } }))

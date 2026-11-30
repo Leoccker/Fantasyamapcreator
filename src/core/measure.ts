@@ -70,17 +70,22 @@ export function measureUnits(units: number, settings: Pick<MapSettings, 'kmPerUn
   }
 }
 
-export function measurePath(
-  points: readonly MeasurePoint[],
-  settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>,
-  routes?: readonly Route[],
-): MeasureResult {
-  const total = pathDistanceUnits(points)
-  if (!routes?.length || total <= 0 || points.length < 2) return measureUnits(total, settings)
+interface LandRouteBox {
+  pts: number[]
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
 
-  const land = routes
-    .filter((r) => r.kind !== 'sea' && r.points.length >= 4)
-    .map((r) => {
+const landBoxMemo = new WeakMap<readonly Route[], LandRouteBox[]>()
+
+function landRouteBoxes(routes: readonly Route[]): LandRouteBox[] {
+  let boxes = landBoxMemo.get(routes)
+  if (!boxes) {
+    boxes = []
+    for (const r of routes) {
+      if (r.kind === 'sea' || r.points.length < 4) continue
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
@@ -93,30 +98,50 @@ export function measurePath(
         if (x > maxX) maxX = x
         if (y > maxY) maxY = y
       }
-      return { pts: r.points, minX: minX - ROAD_HIT_RADIUS, minY: minY - ROAD_HIT_RADIUS, maxX: maxX + ROAD_HIT_RADIUS, maxY: maxY + ROAD_HIT_RADIUS }
-    })
+      boxes.push({ pts: r.points, minX: minX - ROAD_HIT_RADIUS, minY: minY - ROAD_HIT_RADIUS, maxX: maxX + ROAD_HIT_RADIUS, maxY: maxY + ROAD_HIT_RADIUS })
+    }
+    landBoxMemo.set(routes, boxes)
+  }
+  return boxes
+}
+
+export function measurePath(
+  points: readonly MeasurePoint[],
+  settings: Pick<MapSettings, 'kmPerUnit' | 'gridKm' | 'gridType'>,
+  routes?: readonly Route[],
+): MeasureResult {
+  const total = pathDistanceUnits(points)
+  if (!routes?.length || total <= 0 || points.length < 2) return measureUnits(total, settings)
+
+  const land = landRouteBoxes(routes)
   if (!land.length) return measureUnits(total, settings)
 
   const hitSq = ROAD_HIT_RADIUS * ROAD_HIT_RADIUS
-  const onRoad = (x: number, y: number) => {
-    for (const r of land) {
-      if (x < r.minX || x > r.maxX || y < r.minY || y > r.maxY) continue
-      if (pointToPolylineDistSq(r.pts, x, y) <= hitSq) return true
-    }
-    return false
-  }
-
   let roadUnits = 0
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1]
     const b = points[i]
     const seg = Math.hypot(b.x - a.x, b.y - a.y)
     if (seg <= 0) continue
+    const sMinX = Math.min(a.x, b.x)
+    const sMaxX = Math.max(a.x, b.x)
+    const sMinY = Math.min(a.y, b.y)
+    const sMaxY = Math.max(a.y, b.y)
+    const candidates = land.filter((r) => !(sMaxX < r.minX || sMinX > r.maxX || sMaxY < r.minY || sMinY > r.maxY))
+    if (!candidates.length) continue
     const steps = Math.max(1, Math.ceil(seg / ROAD_SAMPLE_STEP))
     let hits = 0
     for (let s = 0; s < steps; s++) {
       const t = (s + 0.5) / steps
-      if (onRoad(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)) hits++
+      const sx = a.x + (b.x - a.x) * t
+      const sy = a.y + (b.y - a.y) * t
+      for (const r of candidates) {
+        if (sx < r.minX || sx > r.maxX || sy < r.minY || sy > r.maxY) continue
+        if (pointToPolylineDistSq(r.pts, sx, sy) <= hitSq) {
+          hits++
+          break
+        }
+      }
     }
     roadUnits += (hits / steps) * seg
   }

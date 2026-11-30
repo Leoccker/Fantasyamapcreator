@@ -13,7 +13,7 @@ import { generateKingdoms } from '../core/kingdoms'
 import type { LiveHighlight } from '../core/liveProtocol'
 import { RADIUS_MIN, radiusDefault, radiusMax, SIZES, sizeById } from '../core/mapSize'
 import { NAME_CULTURES } from '../core/names'
-import { findRoutePath, generateAllRoutes, generateRoads, generateSeaRoutes } from '../core/routes'
+import { findRoutePath, generateAllRoutes, generateRoads, generateSeaRoutes, stitchRouteLegs } from '../core/routes'
 import { CORNERS, GRID_TYPES, patchSettings, SETTINGS_LIMITS } from '../core/settings'
 import { LABEL_STYLES, LIMITS, parseWorld, ROUTE_KIND_NAMES, ROUTE_KINDS, serializeWorld, TEXT_LIMITS, type RouteKind, type World } from '../core/world'
 import { DEFAULT_LAYERS, LAYERS, type LayerId, type Layers } from '../render/draw'
@@ -247,7 +247,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     {
       title: 'Inspecionar mapa',
       description:
-        'Retorna um resumo estruturado e leve do mapa ativo: dimensões, distribuição de biomas, reinos (área, centro, fronteiras, acesso ao mar), principais rios, marcadores e rótulos.',
+        'Retorna um resumo estruturado e leve do mapa ativo: dimensões, distribuição de biomas, reinos (área, centro, fronteiras, acesso ao mar), principais rios, marcadores, rótulos e rotas.',
       inputSchema: {},
     },
     async () => {
@@ -664,12 +664,14 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
       }
       if (args.action === 'generate') {
         const scope = args.scope ?? 'all'
+        const inScope = (r: { auto?: true; kind: RouteKind }) =>
+          Boolean(r.auto) && (scope === 'all' || (scope === 'sea' ? r.kind === 'sea' : r.kind !== 'sea'))
         const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_routes' }
         const { world, changed } = session.edit((w) => {
           const next = scope === 'land' ? generateRoads(w) : scope === 'sea' ? generateSeaRoutes(w) : generateAllRoutes(w)
-          const autoRoutes = next.routes.filter((r) => r.auto)
-          if (autoRoutes.length) {
-            editMeta.highlights = autoRoutes.slice(0, 12).map((r) => ({
+          const scoped = next.routes.filter(inScope)
+          if (scoped.length) {
+            editMeta.highlights = scoped.slice(0, 12).map((r) => ({
               kind: 'stroke',
               points: flatToObjects(r.points),
               radius: 6,
@@ -682,7 +684,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         return jsonResult({
           ok: true,
           changed,
-          ids: world.routes.filter((r) => r.auto).map((r) => r.id),
+          ids: world.routes.filter(inScope).map((r) => r.id),
           ...summary,
         })
       }
@@ -719,13 +721,13 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
           if (args.snapToTerrain === false) {
             flat = args.points.flatMap((p) => [p.x, p.y])
           } else {
-            flat = []
+            const legs: number[][] = []
             for (let i = 1; i < args.points.length; i++) {
               const leg = findRoutePath(w, kind, args.points[i - 1], args.points[i])
               if (!leg) throw new Error(`Trecho ${i} inalcançável no modo "${kind}".`)
-              const start = flat.length >= 2 && leg[0] === flat[flat.length - 2] && leg[1] === flat[flat.length - 1] ? 2 : 0
-              for (let k = start; k < leg.length; k++) flat.push(leg[k])
+              legs.push(leg)
             }
+            flat = stitchRouteLegs(legs)
           }
         } else {
           throw new Error('Informe `fromId` e `toId`, ou uma lista `points` com ao menos 2 pontos.')
@@ -766,7 +768,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
   )
 
-  // 14. render_preview
+  // 15. render_preview
   const layersShape = Object.fromEntries(LAYER_IDS.map((id) => [id, z.boolean().optional()])) as Record<LayerId, z.ZodOptional<z.ZodBoolean>>
   server.registerTool(
     'render_preview',
@@ -839,7 +841,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     },
   )
 
-  // 15. live_preview
+  // 16. live_preview
   server.registerTool(
     'live_preview',
     {
