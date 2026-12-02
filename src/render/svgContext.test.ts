@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { generate } from '../core/generate'
-import { addLabel, addMarker, addRoute, patchItem } from '../core/items'
+import { addLabel, addMarker, addRiver, addRoute, patchItem } from '../core/items'
+import { findRiverPath } from '../core/rivers'
 import { generateRoads } from '../core/routes'
 import { PathData } from './path'
-import { ROAD_INK, SEA_ROUTE_INK } from './palette'
+import { RIVER, ROAD_INK, SEA_ROUTE_INK } from './palette'
 import { asCanvas, esc, SvgContext } from './svgContext'
 
 // Node has no Path2D; the recorder only needs it to exist (it reads paths back through makePath).
@@ -136,5 +137,31 @@ describe('gravador SVG', () => {
     expect(xmlOff).not.toContain(`stroke="${ROAD_INK}"`)
     expect(xmlOff).not.toContain('stroke-dasharray="4 3.5"')
     expect(xmlOff).not.toContain('stroke-dasharray="8 6"')
+  })
+
+  it('inclui rio manual e destaque de seleção no SVG quando a camada de rios está ligada', async () => {
+    const { drawLineWork, DEFAULT_LAYERS } = await import('./draw')
+    const { drawAnnotations } = await import('./decor')
+    const g = generate({ seed: 'svg-rio-manual', width: 500, height: 350, continents: 2, waterPct: 50, cellCount: 1500 })
+    // Remove rios automáticos para isolar exclusivamente o rio manual no SVG.
+    const clean = { ...g, rivers: [] }
+    let best = 0
+    for (let i = 0; i < clean.elevation.length; i++) if (clean.elevation[i] > clean.elevation[best]) best = i
+    const cells = findRiverPath(clean, [{ x: clean.points[2 * best], y: clean.points[2 * best + 1] }], true)!
+    const [withManual, riverSel] = addRiver(clean, cells, { name: 'Rio Azul' })!
+
+    const on = new SvgContext(2)
+    drawLineWork(asCanvas(on), withManual, { ...DEFAULT_LAYERS, rivers: true })
+    drawAnnotations(asCanvas(on), withManual, { layers: { ...DEFAULT_LAYERS, rivers: true }, textReady: true, pad: 0, selection: riverSel })
+    const xmlOn = on.body() + on.defsXml()
+    expect(xmlOn).not.toMatch(/NaN|undefined|Infinity/)
+    expect(tags(xmlOn, /<g /g)).toBe(tags(xmlOn, /<\/g>/g))
+    expect(xmlOn).toContain(`stroke="${RIVER}"`)
+    expect(xmlOn).toContain('stroke="#9c2f1f"')
+
+    const off = new SvgContext(2)
+    drawLineWork(asCanvas(off), withManual, { ...DEFAULT_LAYERS, rivers: false })
+    drawAnnotations(asCanvas(off), withManual, { layers: { ...DEFAULT_LAYERS, rivers: false }, textReady: true, pad: 0, selection: riverSel })
+    expect(off.body()).not.toContain(`stroke="${RIVER}"`)
   })
 })

@@ -44,11 +44,21 @@ const toForm = (w: World): GenForm => ({
   cellCount: String(w.params.cellCount),
   kingdoms: String(w.params.kingdoms),
   biomes: w.params.biomes,
+  template: w.params.template ?? 'continents',
+  climate: w.params.climate ?? 'northCold',
 })
 
 function fromForm(f: GenForm): Required<GenInput> {
   const { width, height } = sizeById(f.size)
-  const input = { ...DEFAULTS, seed: f.seed.trim() || DEFAULTS.seed, width, height, biomes: f.biomes }
+  const input = {
+    ...DEFAULTS,
+    seed: f.seed.trim() || DEFAULTS.seed,
+    width,
+    height,
+    biomes: f.biomes,
+    template: f.template,
+    climate: f.climate,
+  }
   for (const k of PARAM_KEYS) {
     const n = f[k].trim() === '' ? NaN : Math.round(Number(f[k]))
     const [min, max] = LIMITS[k]
@@ -92,7 +102,16 @@ export function App() {
   const edited = useRef(initial.edited)
   const [layers, setLayers] = useState<Layers>(DEFAULT_LAYERS)
   const [tool, setTool] = useState<Tool>('navigate')
-  const [brush, setBrush] = useState<Brush>(() => ({ radius: radiusDefault(initial.world), strength: 0.5, biome: Biome.Forest, state: 0, marker: 'city', routeKind: 'road' }))
+  const [brush, setBrush] = useState<Brush>(() => ({
+    radius: radiusDefault(initial.world),
+    strength: 0.5,
+    biome: Biome.Forest,
+    state: 0,
+    marker: 'city',
+    routeKind: 'road',
+    riverMode: 'draw',
+    riverWidth: 'medium',
+  }))
   // Undo can remove the selected item, so the selection is checked against the current world on every render.
   const [rawSelection, setSelection] = useState<Sel | null>(null)
   const selection = itemExists(world, rawSelection) ? rawSelection : null
@@ -102,6 +121,8 @@ export function App() {
   const [measureReset, setMeasureReset] = useState(0)
   const [routePointCount, setRoutePointCount] = useState(0)
   const [routeCommand, setRouteCommand] = useState<RouteCommand | null>(null)
+  const [riverPointCount, setRiverPointCount] = useState(0)
+  const [riverCommand, setRiverCommand] = useState<RouteCommand | null>(null)
   const kingdomVariant = useRef(0) // each "Gerar reinos" click gives a new layout
   const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
@@ -221,7 +242,14 @@ export function App() {
     if (!s) return
     const it = findItem(world, s)
     if (it) {
-      const label = 'text' in it ? it.text : 'points' in it ? it.name || ROUTE_KIND_NAMES[it.kind] : it.name
+      const label =
+        'text' in it
+          ? it.text
+          : 'points' in it
+            ? it.name || ROUTE_KIND_NAMES[it.kind]
+            : 'cells' in it
+              ? it.name || `Rio #${it.id}`
+              : it.name
       say(`Selecionado: ${label}`)
     }
     const at = center && itemCenter(world, s)
@@ -419,6 +447,9 @@ export function App() {
             routePointCount={routePointCount}
             onFinishRoute={() => setRouteCommand((c) => ({ type: 'finish', n: (c?.n ?? 0) + 1 }))}
             onCancelRoute={() => setRouteCommand((c) => ({ type: 'cancel', n: (c?.n ?? 0) + 1 }))}
+            riverPointCount={riverPointCount}
+            onFinishRiver={() => setRiverCommand((c) => ({ type: 'finish', n: (c?.n ?? 0) + 1 }))}
+            onCancelRiver={() => setRiverCommand((c) => ({ type: 'cancel', n: (c?.n ?? 0) + 1 }))}
           />
         </Section>
         <Section id="places" title="Lugares" openWhen={selection}>
@@ -428,7 +459,8 @@ export function App() {
             onSelect={select}
             onPatch={(s, p) => commit(patchItem(world, s, p))}
             onDelete={(s) => {
-              commit(removeItem(world, s), s.type === 'state' ? 'Reino excluído.' : s.type === 'route' ? 'Rota excluída.' : 'Removido.')
+              const msg = s.type === 'state' ? 'Reino excluído.' : s.type === 'route' ? 'Rota excluída.' : s.type === 'river' ? 'Rio excluído.' : 'Removido.'
+              commit(removeItem(world, s), msg)
               setSelection(null)
             }}
             onAddState={() => {
@@ -464,6 +496,8 @@ export function App() {
         measureReset={measureReset}
         onRouteDraft={setRoutePointCount}
         routeCommand={routeCommand}
+        onRiverDraft={setRiverPointCount}
+        riverCommand={riverCommand}
       />
     </>
   )

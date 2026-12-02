@@ -1,9 +1,10 @@
 // Parchment-style map drawing. drawWorld() is the single drawing path for screen cache and PNG export.
 import type { LandBiome } from '../core/biomes'
-import { borderEdges, coastEdges, getMesh, isLand, type Mesh } from '../core/mesh'
+import { borderEdges, getMesh, isLand, type Mesh } from '../core/mesh'
+import { riverMaxFlow, riverPolyline, riverStrokeWidth } from '../core/rivers'
 import { rngFor } from '../core/rng'
 import type { World } from '../core/world'
-import { chainEdges, smooth, type Polyline } from './coast'
+import { buildLandGeometry, chainEdges, smooth, type Polyline } from './coast'
 import { REACH } from './dirtyRect'
 import { BIOME_COLORS, INK, PAPER, RIVER, WATER_TINT } from './palette'
 import { makePath, type PathSink } from './path'
@@ -98,7 +99,7 @@ export function drawLineWork(ctx: CanvasRenderingContext2D, world: World, layers
   ctx.restore()
 }
 
-type Geometry = { mesh: ReturnType<typeof getMesh>; coast: Polyline[]; land: Path2D }
+type Geometry = { mesh: ReturnType<typeof getMesh>; coast: Polyline[]; coastPath: Path2D; land: Path2D }
 
 /** Whether a point is within `m` map units of what the canvas shows. */
 type Near = (x: number, y: number, m: number) => boolean
@@ -144,8 +145,10 @@ function linesNear(lines: Polyline[], near: Near): Polyline[] {
 
 function geometry(world: World): Geometry {
   const mesh = getMesh(world)
-  const coast = chainEdges(coastEdges(world, mesh)).map((l) => smooth(l))
-  return { mesh, coast, land: pathOf(coast) } // fill land with 'evenodd': lakes become holes
+  const { coast, landFill } = buildLandGeometry(world, mesh)
+  const coastPath = pathOf(coast)
+  const land = landFill === coast ? coastPath : pathOf(landFill) // fill land with 'evenodd': lakes become holes
+  return { mesh, coast, coastPath, land }
 }
 
 /** Clips to the map, so strokes near the border (e.g. hatching) never spill outside it on a zoomed view. */
@@ -155,7 +158,7 @@ function clipToMap(ctx: CanvasRenderingContext2D, world: World) {
   ctx.clip()
 }
 
-function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, { mesh, land }: Geometry, near: Near) {
+function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, { mesh, coastPath }: Geometry, near: Near) {
   if (layers.rivers) drawRivers(ctx, world, near)
   if (layers.relief) {
     ctx.strokeStyle = INK
@@ -173,7 +176,7 @@ function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, 
   }
   ctx.strokeStyle = INK
   ctx.lineWidth = 1.6
-  ctx.stroke(land)
+  ctx.stroke(coastPath)
 }
 
 function setup(ctx: CanvasRenderingContext2D, scale: number, tx: number, ty: number) {
@@ -336,15 +339,15 @@ function drawCellTint(
 
 /** Rivers as smooth curves through cell centers, thicker downstream. */
 function drawRivers(ctx: CanvasRenderingContext2D, world: World, near: Near) {
-  const maxFlow = Math.max(1, ...world.rivers.map((r) => r.flow[r.flow.length - 1]))
+  const maxFlow = riverMaxFlow(world.rivers)
+  const mesh = getMesh(world)
   ctx.strokeStyle = RIVER
-  const pt = (c: number) => [world.points[2 * c], world.points[2 * c + 1]]
   for (const r of world.rivers) {
-    const pts = r.cells.map(pt)
-    const n = pts.length
-    const end = r.cells[n - 1]
-    // Stop at the shore (halfway to the water cell), not at the water cell's center.
-    if (!isLand(world, end)) pts[n - 1] = [(pts[n - 2][0] + pts[n - 1][0]) / 2, (pts[n - 2][1] + pts[n - 1][1]) / 2]
+    const flat = riverPolyline(world, r, mesh)
+    const n = flat.length / 2
+    if (n < 2) continue
+    const pts: [number, number][] = new Array(n)
+    for (let k = 0; k < n; k++) pts[k] = [flat[2 * k], flat[2 * k + 1]]
     for (let k = 1; k < n; k++) {
       const [ax, ay] = k === 1 ? pts[0] : mid(pts[k - 1], pts[k - 2])
       const [bx, by] = k === n - 1 ? pts[k] : mid(pts[k], pts[k - 1])
@@ -352,7 +355,8 @@ function drawRivers(ctx: CanvasRenderingContext2D, world: World, near: Near) {
       ctx.beginPath()
       ctx.moveTo(ax, ay)
       ctx.quadraticCurveTo(pts[k - 1][0], pts[k - 1][1], bx, by)
-      ctx.lineWidth = 0.6 + 2.4 * Math.sqrt(r.flow[k] / maxFlow)
+      const flow = r.flow[Math.min(k, r.flow.length - 1)] ?? 0
+      ctx.lineWidth = riverStrokeWidth(flow, maxFlow)
       ctx.stroke()
     }
   }

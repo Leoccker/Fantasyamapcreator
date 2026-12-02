@@ -3,6 +3,7 @@ import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/i
 import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
 import { getMesh } from '../core/mesh'
 import { CULTURE_NAMES, NAME_CULTURES, type NameCulture } from '../core/names'
+import { riverLengthUnits } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
 import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
 import { DraftInput } from './DraftInput'
@@ -38,6 +39,7 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
   const markers = world.markers.filter((m) => match(m.name, m.notes, markerKindName(world, m)))
   const labels = world.labels.filter((l) => match(l.text))
   const routes = world.routes.filter((r) => match(r.name ?? '', ROUTE_KIND_NAMES[r.kind]))
+  const rivers = world.rivers.filter((r) => match(r.name ?? `Rio #${r.id}`, r.auto ? 'automático' : 'manual'))
   const row = (sel: Sel, text: string, extra?: ReactNode) => (
     <li key={selKey(sel)}>
       <button type="button" className="place-row" aria-pressed={sameSel(selection, sel)} onClick={() => onSelect(sel, true)}>
@@ -66,9 +68,15 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
           row({ type: 'route', id: r.id }, r.name || `#${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>),
         )}
       </ul>
+      <h3>Rios</h3>
+      <ul>
+        {rivers.map((r) =>
+          row({ type: 'river', id: r.id }, r.name || `Rio #${r.id}`, <span className="kind">{r.auto ? 'Auto' : 'Manual'}</span>),
+        )}
+      </ul>
       <h3>Rótulos</h3>
       <ul>{labels.map((l) => row({ type: 'label', id: l.id }, l.text))}</ul>
-      {!states.length && !markers.length && !routes.length && !labels.length && <p className="hint">Nada encontrado.</p>}
+      {!states.length && !markers.length && !routes.length && !rivers.length && !labels.length && <p className="hint">Nada encontrado.</p>}
 
       {selection && (
         <Editor
@@ -195,6 +203,22 @@ function Editor({
         </p>
         <button type="button" onClick={() => onDelete(sel)}>
           Excluir rota
+        </button>
+      </div>
+    )
+  }
+  if (sel.type === 'river') {
+    const r = world.rivers.find((x) => x.id === sel.id)
+    if (!r) return null
+    const km = riverLengthUnits(world, r) * world.settings.kmPerUnit
+    return (
+      <div className="editor" role="group" aria-label="Editar rio">
+        <DraftInput label="Nome (opcional)" value={r.name ?? ''} maxLength={TEXT_LIMITS.name} onCommit={(name) => patch({ name })} />
+        <p className="hint">
+          {formatDistanceKm(km)} · {r.auto ? 'Rio automático (renomear protege de edições de relevo)' : 'Rio manual'}
+        </p>
+        <button type="button" onClick={() => onDelete(sel)}>
+          Excluir rio
         </button>
       </div>
     )

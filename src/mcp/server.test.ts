@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseWorld } from '../core/world'
+import { RIVER } from '../render/palette'
 import { createMapMcpServer } from './server'
 import { resolveSafePath } from './session'
 
@@ -30,7 +31,7 @@ describe('MCP server end-to-end', () => {
     return { client, server, session, liveBridge }
   }
 
-  it('exposes all 16 tools and runs a full worldbuilding workflow', async () => {
+  it('exposes all 17 tools and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -46,6 +47,7 @@ describe('MCP server end-to-end', () => {
       'manage_kingdoms',
       'manage_labels',
       'manage_markers',
+      'manage_rivers',
       'manage_routes',
       'regenerate_kingdoms',
       'render_preview',
@@ -406,5 +408,96 @@ describe('MCP server end-to-end', () => {
     expect(rem.ok).toBe(true)
     expect(rem.changed).toBe(true)
     expect(session.world!.routes.some((r) => r.id === added.id)).toBe(false)
+  })
+
+  it('supports generate_world with template/climate and manage_rivers add, update, list, remove and inspect_world', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-rivers-'))
+    tempDirs.push(dir)
+    const { client, session } = await setupClient(dir)
+
+    // waterPct fracionário é rejeitado pelo schema Zod.
+    const badWater = await client.callTool({
+      name: 'generate_world',
+      arguments: { seed: 'bad-water', size: 'small', waterPct: 12.5 },
+    })
+    expect(badWater.isError).toBe(true)
+
+    const gen = parseTextContent(
+      await client.callTool({
+        name: 'generate_world',
+        arguments: { seed: 'mcp-world-types', size: 'small', template: 'inland', climate: 'equatorial', kingdoms: 2 },
+      }),
+    )
+    expect(gen.ok).toBe(true)
+    expect(gen.summary.meta.template).toBe('inland')
+    expect(gen.summary.meta.climate).toBe('equatorial')
+    expect(gen.summary.meta.oceanCells).toBe(0)
+    expect(session.world!.params.waterPct).toBe(15)
+    expect(gen.summary.rivers.manual).toBe(0)
+    const initialTotal = gen.summary.rivers.total
+
+    // Encontrar um ponto alto em terra para nascente
+    const w = session.world!
+    let best = 0
+    for (let i = 0; i < w.elevation.length; i++) if (w.elevation[i] > w.elevation[best]) best = i
+    const sx = w.points[2 * best]
+    const sy = w.points[2 * best + 1]
+
+    // add rio manual com autoDrain
+    const added = parseTextContent(
+      await client.callTool({
+        name: 'manage_rivers',
+        arguments: { action: 'add', name: 'Rio Solis', points: [{ x: sx, y: sy }], width: 'wide', autoDrain: true },
+      }),
+    )
+    expect(added.ok).toBe(true)
+    expect(added.river.name).toBe('Rio Solis')
+    expect(added.river.auto).toBe(false)
+    expect(added.totalRivers).toBe(initialTotal + 1)
+
+    // update sem `name` retorna erro (não apaga nome silenciosamente)
+    const badUpdate = await client.callTool({ name: 'manage_rivers', arguments: { action: 'update', id: added.id } })
+    expect(badUpdate.isError).toBe(true)
+
+    // render_preview exporta SVG contendo o rio manual em mapa inland
+    const svgOut = path.join(dir, 'inland-river.svg')
+    const preview = parseTextContent(
+      await client.callTool({ name: 'render_preview', arguments: { format: 'svg', outputPath: svgOut, inline: false } }),
+    )
+    expect(preview.ok).toBe(true)
+    const svgText = await readFile(svgOut, 'utf8')
+    expect(svgText).toContain(`stroke="${RIVER}"`)
+    expect(svgText).toContain('mcpLandClip')
+
+    // list e inspect_world refletem a contagem de rios manuais
+    const listed = parseTextContent(await client.callTool({ name: 'manage_rivers', arguments: { action: 'list' } }))
+    expect(listed.total).toBe(initialTotal + 1)
+    expect(listed.manual).toBe(1)
+
+    const inspected = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
+    expect(inspected.summary.rivers.total).toBe(initialTotal + 1)
+    expect(inspected.summary.rivers.manual).toBe(1)
+
+    // update (renomear)
+    const updated = parseTextContent(
+      await client.callTool({ name: 'manage_rivers', arguments: { action: 'update', id: added.id, name: 'Grande Rio Solis' } }),
+    )
+    expect(updated.ok).toBe(true)
+    expect(updated.river.name).toBe('Grande Rio Solis')
+
+    // Esculpir relevo preserva o rio manual
+    await client.callTool({
+      name: 'brush_stroke',
+      arguments: { tool: 'raise', points: [{ x: sx + 15, y: sy + 15 }], radius: 25, strength: 0.4 },
+    })
+    expect(session.world!.rivers.some((r) => r.id === added.id && r.name === 'Grande Rio Solis')).toBe(true)
+
+    // remove + undo
+    const removed = parseTextContent(await client.callTool({ name: 'manage_rivers', arguments: { action: 'remove', id: added.id } }))
+    expect(removed.ok).toBe(true)
+    expect(session.world!.rivers.some((r) => r.id === added.id)).toBe(false)
+
+    await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } })
+    expect(session.world!.rivers.some((r) => r.id === added.id)).toBe(true)
   })
 })

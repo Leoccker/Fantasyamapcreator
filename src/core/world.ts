@@ -7,13 +7,40 @@ import { ICON_LIMITS, isIconSrc, MARKER_KINDS, type CustomIcon, type MarkerKind 
 import { NAME_CULTURES, type NameCulture } from './names'
 import { CORNERS, DEFAULT_SETTINGS, GRID_TYPES, SETTINGS_LIMITS, type MapSettings } from './settings'
 
-export const WORLD_VERSION = 9
+export const WORLD_VERSION = 10
 
-/** Cells from source to mouth. The last cell is where it ends: ocean, lake, or the river it joins. */
+export const WORLD_TEMPLATES = ['continents', 'archipelago', 'pangea', 'inland', 'coast'] as const
+export type WorldTemplate = (typeof WORLD_TEMPLATES)[number]
+export const WORLD_TEMPLATE_NAMES: Record<WorldTemplate, string> = {
+  continents: 'Continentes',
+  archipelago: 'Arquipélago',
+  pangea: 'Pangeia',
+  inland: 'Interior (sem mar)',
+  coast: 'Costa',
+}
+
+export const CLIMATE_MODES = ['northCold', 'southCold', 'equatorial', 'temperate'] as const
+export type ClimateMode = (typeof CLIMATE_MODES)[number]
+export const CLIMATE_MODE_NAMES: Record<ClimateMode, string> = {
+  northCold: 'Frio ao norte',
+  southCold: 'Frio ao sul',
+  equatorial: 'Equatorial',
+  temperate: 'Temperado',
+}
+
+/** Cells from source to mouth. The last cell is where it ends: ocean, lake, border (inland), or the river it joins. */
 export interface River {
+  /** Série própria 1..1e9 (como State e CustomIcon), sem alterar World.nextId. */
+  id: number
   cells: number[]
   /** Accumulated flow per cell, same length as cells; drives the drawn width. */
   flow: number[]
+  /** Nome opcional exibido no painel Lugares; omitido quando vazio. */
+  name?: string
+  /** Presente apenas em rios gerados automaticamente; rios manuais (ou editados) omitem `auto`. */
+  auto?: true
+  /** Âncoras em coordenadas do mapa [x0, y0, ...] nos rios manuais. */
+  waypoints?: number[]
 }
 
 /**
@@ -29,6 +56,10 @@ export interface GenParams {
   kingdoms: number
   /** Land biomes generation may use, ascending ids; also used when an edit re-derives the biomes. */
   biomes: LandBiome[]
+  /** Tipo de mundo; omitido quando 'continents' (padrão). */
+  template?: WorldTemplate
+  /** Clima latitudinal; omitido quando 'northCold' (padrão). */
+  climate?: ClimateMode
 }
 
 /** Allowed [min, max] for GenParams; shared by the UI and import validation. */
@@ -37,7 +68,7 @@ export const LIMITS = {
   waterPct: [5, 95],
   cellCount: [1000, 40000],
   kingdoms: [0, 12],
-} as const satisfies Record<Exclude<keyof GenParams, 'biomes'>, readonly [number, number]>
+} as const satisfies Record<Exclude<keyof GenParams, 'biomes' | 'template' | 'climate'>, readonly [number, number]>
 
 /** A kingdom. Its cells are the ones whose World.stateId equals its id. */
 export interface State {
@@ -114,7 +145,20 @@ export interface Route {
 }
 
 /** Caps for untrusted files and for the editors. */
-export const TEXT_LIMITS = { name: 120, notes: 2000, label: 200, labelSize: [4, 200], labelCurve: [-100, 100], items: 5000, states: 1000, routes: 2000, routePoints: 2000 } as const
+export const TEXT_LIMITS = {
+  name: 120,
+  notes: 2000,
+  label: 200,
+  labelSize: [4, 200],
+  labelCurve: [-100, 100],
+  items: 5000,
+  states: 1000,
+  routes: 2000,
+  routePoints: 2000,
+  rivers: 2000,
+  riverCells: 5000,
+  riverWaypoints: 200,
+} as const
 
 export interface World {
   version: number
@@ -192,6 +236,18 @@ export function parseWorld(json: string): World {
   const width = range(o.width, 'width', 100, 8000)
   const height = range(o.height, 'height', 100, 8000)
   const p = obj(o.params, 'params')
+  let template: WorldTemplate | undefined
+  if (p.template !== undefined) {
+    if (typeof p.template !== 'string' || !WORLD_TEMPLATES.includes(p.template as WorldTemplate))
+      throw new WorldParseError(`params.template deve ser ${WORLD_TEMPLATES.join(', ')}.`)
+    if (p.template !== 'continents') template = p.template as WorldTemplate
+  }
+  let climate: ClimateMode | undefined
+  if (p.climate !== undefined) {
+    if (typeof p.climate !== 'string' || !CLIMATE_MODES.includes(p.climate as ClimateMode))
+      throw new WorldParseError(`params.climate deve ser ${CLIMATE_MODES.join(', ')}.`)
+    if (p.climate !== 'northCold') climate = p.climate as ClimateMode
+  }
   const params: GenParams = {
     continents: int(p.continents, 'params.continents', ...LIMITS.continents),
     waterPct: int(p.waterPct, 'params.waterPct', ...LIMITS.waterPct),
@@ -199,6 +255,8 @@ export function parseWorld(json: string): World {
     kingdoms: version >= 4 ? int(p.kingdoms, 'params.kingdoms', ...LIMITS.kingdoms) : 0,
     // v1-v6 maps were made before fantasy biomes: the classic ones keep re-derived biomes as they were.
     biomes: version >= 7 ? parseBiomeSet(p.biomes) : [...CLASSIC_BIOMES],
+    ...(template === undefined ? {} : { template }),
+    ...(climate === undefined ? {} : { climate }),
   }
   const seaLevel = range(o.seaLevel, 'seaLevel', 0, 1)
 
@@ -219,7 +277,7 @@ export function parseWorld(json: string): World {
   const terrain = { seed: o.seed, width, height, seaLevel, points: Float32Array.from(pts), elevation: Float32Array.from(h), biomeOverride }
   // v1 files have no biomes/rivers: derive them, exactly as generate() would.
   const { biome, rivers } =
-    version === 1 ? deriveFeatures(terrain) : { biome: parseBiome(o.biome, n), rivers: parseRivers(o.rivers, n) }
+    version === 1 ? deriveFeatures(terrain) : { biome: parseBiome(o.biome, n), rivers: parseRivers(o.rivers, version, n, width, height) }
 
   // v1-v3 files have no kingdoms or places (their reserved lists were always empty): load them empty.
   // Kingdoms are not generated here: that would silently change a saved map; "Gerar reinos" does it, undoably.
@@ -324,13 +382,7 @@ function parsePlaces(o: Record<string, unknown>, version: number, n: number, wid
           const kind = r.kind as RouteKind
           if (typeof r.kind !== 'string' || !ROUTE_KINDS.includes(kind))
             throw new WorldParseError(`${name}.kind deve ser ${ROUTE_KINDS.join(', ')}.`)
-          const pts = numArray(r.points, `${name}.points`)
-          if (pts.length < 4 || pts.length % 2 !== 0 || pts.length > TEXT_LIMITS.routePoints * 2)
-            throw new WorldParseError(`${name}.points deve ter entre 2 e ${TEXT_LIMITS.routePoints} pares x,y.`)
-          for (let i = 0; i < pts.length; i += 2) {
-            if (pts[i] < 0 || pts[i] > width || pts[i + 1] < 0 || pts[i + 1] > height)
-              throw new WorldParseError(`${name}.points[${i / 2}] está fora do mapa.`)
-          }
+          const pts = parseFlatPoints(r.points, `${name}.points`, TEXT_LIMITS.routePoints, width, height)
           let routeName: string | undefined
           if (r.name !== undefined) {
             const s = str(r.name, `${name}.name`, TEXT_LIMITS.name)
@@ -428,16 +480,52 @@ function parseOverride(v: unknown, n: number): Uint8Array {
   return out
 }
 
-function parseRivers(v: unknown, n: number): River[] {
-  return optArray(v, 'rivers').map((r, k) => {
-    const o = obj(r, `rivers[${k}]`)
-    const cells = numArray(o.cells, `rivers[${k}].cells`)
-    if (cells.length < 2 || !cells.every((c) => Number.isInteger(c) && c >= 0 && c < n))
-      throw new WorldParseError(`rivers[${k}].cells tem células inválidas.`)
-    const flow = numArray(o.flow, `rivers[${k}].flow`, cells.length)
-    if (flow.some((f) => f < 0)) throw new WorldParseError(`rivers[${k}].flow não pode ser negativo.`)
-    return { cells, flow }
+function parseRivers(v: unknown, version: number, n: number, width: number, height: number): River[] {
+  const arr = optArray(v, 'rivers')
+  if (arr.length > TEXT_LIMITS.rivers) throw new WorldParseError(`rivers: no máximo ${TEXT_LIMITS.rivers} itens.`)
+  const ids = new Set<number>()
+  return arr.map((r, k) => {
+    const label = `rivers[${k}]`
+    const o = obj(r, label)
+    const id = version >= 10 || o.id !== undefined ? int(o.id, `${label}.id`, 1, 1e9) : k + 1
+    if (ids.has(id)) throw new WorldParseError(`${label}: id ${id} repetido.`)
+    ids.add(id)
+    const cells = numArray(o.cells, `${label}.cells`)
+    if (cells.length < 2 || cells.length > TEXT_LIMITS.riverCells || !cells.every((c) => Number.isInteger(c) && c >= 0 && c < n))
+      throw new WorldParseError(`${label}.cells tem células inválidas.`)
+    const flow = numArray(o.flow, `${label}.flow`, cells.length)
+    if (flow.some((f) => f < 0)) throw new WorldParseError(`${label}.flow não pode ser negativo.`)
+    let riverName: string | undefined
+    if (o.name !== undefined) {
+      const s = str(o.name, `${label}.name`, TEXT_LIMITS.name)
+      if (s.length > 0) riverName = s
+    }
+    let waypoints: number[] | undefined
+    if (o.waypoints !== undefined) {
+      waypoints = parseFlatPoints(o.waypoints, `${label}.waypoints`, TEXT_LIMITS.riverWaypoints, width, height)
+    }
+    // Arquivos v1-v9 não tinham rios manuais: trata rios antigos sem `auto` como automáticos.
+    const autoFlag = version < 10 && o.auto === undefined ? { auto: true as const } : auto(o, label)
+    return {
+      id,
+      cells,
+      flow,
+      ...(riverName === undefined ? {} : { name: riverName }),
+      ...(waypoints === undefined ? {} : { waypoints }),
+      ...autoFlag,
+    }
   })
+}
+
+function parseFlatPoints(v: unknown, name: string, maxPairs: number, width: number, height: number): number[] {
+  const pts = numArray(v, name)
+  if (pts.length < 4 || pts.length % 2 !== 0 || pts.length > maxPairs * 2)
+    throw new WorldParseError(`${name} deve ter entre 2 e ${maxPairs} pares x,y.`)
+  for (let i = 0; i < pts.length; i += 2) {
+    if (pts[i] < 0 || pts[i] > width || pts[i + 1] < 0 || pts[i + 1] > height)
+      throw new WorldParseError(`${name}[${i / 2}] está fora do mapa.`)
+  }
+  return pts
 }
 
 function obj(v: unknown, name: string): Record<string, unknown> {

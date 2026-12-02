@@ -7,7 +7,16 @@ import { DEFAULT_SIZE } from './mapSize'
 import { smoothstep } from './math'
 import { rngFor } from './rng'
 import { DEFAULT_SETTINGS } from './settings'
-import { ELEVATION_DECIMALS, POINT_DECIMALS, round, WORLD_VERSION, type GenParams, type World } from './world'
+import {
+  ELEVATION_DECIMALS,
+  POINT_DECIMALS,
+  round,
+  WORLD_VERSION,
+  type ClimateMode,
+  type GenParams,
+  type World,
+  type WorldTemplate,
+} from './world'
 
 export interface GenInput {
   seed: string
@@ -20,6 +29,10 @@ export interface GenInput {
   kingdoms?: number
   /** Land biomes generation may use; absent = all of them. */
   biomes?: LandBiome[]
+  /** Tipo de mundo; ausente = 'continents'. */
+  template?: WorldTemplate
+  /** Padrão climático; ausente = 'northCold'. */
+  climate?: ClimateMode
 }
 
 export const DEFAULTS: Required<GenInput> = {
@@ -31,15 +44,37 @@ export const DEFAULTS: Required<GenInput> = {
   cellCount: DEFAULT_SIZE.cells,
   kingdoms: 5,
   biomes: [...LAND_BIOMES],
+  template: 'continents',
+  climate: 'northCold',
 }
 
 export function generate(input: GenInput): World {
-  const { seed, width: w, height: h, continents, waterPct, cellCount, kingdoms = 0 } = input
+  const { seed, width: w, height: h, continents, waterPct, cellCount, kingdoms = 0, template = 'continents', climate = 'northCold' } = input
   const biomes = biomeSet(input.biomes)
   const points = jitteredPoints(rngFor(seed, 'points'), w, h, cellCount)
-  const elevation = elevationField(points, w, h, seed, continents)
-  const terrain = { seed, width: w, height: h, seaLevel: seaLevelFor(elevation, waterPct), points, elevation }
-  return worldFromTerrain(terrain, { continents, waterPct, cellCount, kingdoms, biomes })
+  const elevation = elevationField(points, w, h, seed, continents, template)
+  const seaLevel = seaLevelFor(elevation, waterPct)
+  // No modo Interior, garante que as 4 bordas do mapa fiquem sempre em terra (sem mar nas bordas),
+  // no nível raso logo acima de seaLevel para que vales continuem drenando livremente pelas bordas.
+  if (template === 'inland') {
+    const floor = round(Math.min(1, seaLevel + 0.008), ELEVATION_DECIMALS)
+    for (let i = 0; i < elevation.length; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      if (Math.min(u, 1 - u, v, 1 - v) < 0.05 && elevation[i] < floor) elevation[i] = floor
+    }
+  }
+  const terrain = { seed, width: w, height: h, seaLevel, points, elevation }
+  const params: GenParams = {
+    continents,
+    waterPct,
+    cellCount,
+    kingdoms,
+    biomes,
+    ...(template === 'continents' ? {} : { template }),
+    ...(climate === 'northCold' ? {} : { climate }),
+  }
+  return worldFromTerrain(terrain, params)
 }
 
 export type Terrain = Pick<World, 'seed' | 'width' | 'height' | 'seaLevel' | 'points' | 'elevation'>
@@ -51,7 +86,7 @@ export function worldFromTerrain(terrain: Terrain, params: GenParams): World {
     version: WORLD_VERSION,
     ...terrain,
     params,
-    ...deriveFeatures({ ...terrain, biomes: params.biomes }),
+    ...deriveFeatures({ ...terrain, biomes: params.biomes, template: params.template, climate: params.climate }),
     biomeOverride: new Uint8Array(n).fill(NO_BIOME),
     stateId: new Uint16Array(n),
     states: [],
@@ -126,16 +161,47 @@ export function fractalNoise(noise: (x: number, y: number) => number, aspect: nu
   }
 }
 
-export function elevationField(points: Float32Array, w: number, h: number, seed: string, continents: number): Float32Array {
-  const noise = createNoise2D(rngFor(seed, 'noise'))
-  const blobs = placeContinents(rngFor(seed, 'blobs'), continents)
-  const aspect = w / h
-  const n = points.length / 2
-  const out = new Float32Array(n)
+/** Blobs menores e espalhados para o tipo Arquipélago (muitas ilhas sem grande massa contínua). */
+function placeArchipelago(rng: () => number, continents: number): Continent[] {
+  const count = Math.max(14, continents * 6)
+  const minDist = 0.24 / Math.sqrt(count)
+  const margin = 0.1
+  const blobs: Continent[] = []
+  for (let b = 0; b < count; b++) {
+    let cx = 0
+    let cy = 0
+    for (let t = 0; t < 24; t++) {
+      cx = margin + rng() * (1 - 2 * margin)
+      cy = margin + rng() * (1 - 2 * margin)
+      if (blobs.every((o) => Math.hypot(o.cx - cx, o.cy - cy) >= minDist)) break
+    }
+    const r = 0.065 + rng() * 0.055
+    blobs.push({ cx, cy, r, sx: 0.75 + rng() * 0.5, sy: 0.75 + rng() * 0.5 })
+  }
+  return blobs
+}
 
-  const fbm = fractalNoise(noise, aspect)
+/** Supercontinente único com lóbulos acoplados para o tipo Pangeia. */
+function placePangea(rng: () => number): Continent[] {
+  const cx = 0.46 + rng() * 0.08
+  const cy = 0.46 + rng() * 0.08
+  const blobs: Continent[] = [{ cx, cy, r: 0.42, sx: 1.05 + rng() * 0.2, sy: 0.9 + rng() * 0.2 }]
+  for (let k = 0; k < 3; k++) {
+    const a = (k * Math.PI * 2) / 3 + rng() * 1.2
+    const d = 0.14 + rng() * 0.09
+    blobs.push({
+      cx: cx + Math.cos(a) * d,
+      cy: cy + Math.sin(a) * d,
+      r: 0.22 + rng() * 0.07,
+      sx: 0.85 + rng() * 0.35,
+      sy: 0.85 + rng() * 0.35,
+    })
+  }
+  return blobs
+}
 
-  const mask = (u: number, v: number) => {
+function blobMask(blobs: readonly Continent[], aspect: number): (u: number, v: number) => number {
+  return (u, v) => {
     let m = 0
     for (const b of blobs) {
       const du = ((u - b.cx) * aspect) / b.sx
@@ -145,20 +211,107 @@ export function elevationField(points: Float32Array, w: number, h: number, seed:
     }
     return m
   }
+}
+
+export function elevationField(
+  points: Float32Array,
+  w: number,
+  h: number,
+  seed: string,
+  continents: number,
+  template: WorldTemplate = 'continents',
+): Float32Array {
+  const noise = createNoise2D(rngFor(seed, 'noise'))
+  const aspect = w / h
+  const n = points.length / 2
+  const out = new Float32Array(n)
+  const fbm = fractalNoise(noise, aspect)
 
   let min = Infinity
   let max = -Infinity
-  for (let i = 0; i < n; i++) {
-    const u = points[2 * i] / w
-    const v = points[2 * i + 1] / h
-    // Domain warp so coasts aren't perfect ellipses.
-    const m = mask(u + 0.06 * noise(u * 3 + 10, v * 3), v + 0.06 * noise(u * 3, v * 3 + 10))
-    const edge = smoothstep(0, 0.08, Math.min(u, 1 - u, v, 1 - v)) // map border is always sea
-    const x = (m * 0.7 + fbm(u, v) * 0.3 * (0.35 + 0.65 * m)) * edge
-    out[i] = x
-    if (x < min) min = x
-    if (x > max) max = x
+
+  if (template === 'continents') {
+    // Caminho padrão preservado byte-a-byte para compatibilidade de sementes antigas.
+    const blobs = placeContinents(rngFor(seed, 'blobs'), continents)
+    const mask = blobMask(blobs, aspect)
+    for (let i = 0; i < n; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      // Domain warp so coasts aren't perfect ellipses.
+      const m = mask(u + 0.06 * noise(u * 3 + 10, v * 3), v + 0.06 * noise(u * 3, v * 3 + 10))
+      const edge = smoothstep(0, 0.08, Math.min(u, 1 - u, v, 1 - v)) // map border is always sea
+      const x = (m * 0.7 + fbm(u, v) * 0.3 * (0.35 + 0.65 * m)) * edge
+      out[i] = x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
+  } else if (template === 'archipelago') {
+    const blobs = placeArchipelago(rngFor(seed, 'archipelago'), continents)
+    const mask = blobMask(blobs, aspect)
+    for (let i = 0; i < n; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      const m = mask(u + 0.045 * noise(u * 4.5 + 10, v * 4.5), v + 0.045 * noise(u * 4.5, v * 4.5 + 10))
+      const edge = smoothstep(0, 0.06, Math.min(u, 1 - u, v, 1 - v))
+      const x = (m * 0.56 + fbm(u * 1.35, v * 1.35) * 0.44 * (0.22 + 0.78 * m)) * edge
+      out[i] = x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
+  } else if (template === 'pangea') {
+    const blobs = placePangea(rngFor(seed, 'pangea'))
+    const mask = blobMask(blobs, aspect)
+    for (let i = 0; i < n; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      const m = mask(u + 0.055 * noise(u * 3 + 10, v * 3), v + 0.055 * noise(u * 3, v * 3 + 10))
+      const edge = smoothstep(0, 0.09, Math.min(u, 1 - u, v, 1 - v))
+      const x = (m * 0.78 + fbm(u, v) * 0.22 * (0.3 + 0.7 * m)) * edge
+      out[i] = x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
+  } else if (template === 'coast') {
+    // Terra ancorada na borda inferior (sul) e mar aberto no norte.
+    for (let i = 0; i < n; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      const warp = 0.11 * noise(u * 2.5 + 10, v * 2.5) + 0.045 * noise(u * 5.5 + 25, v * 5.5)
+      const ramp = smoothstep(0.08, 0.92, v + warp)
+      const northSea = smoothstep(0, 0.12, v)
+      const southAnchor = smoothstep(0.84, 0.99, v) * 0.24
+      const x = (ramp * 0.62 + fbm(u, v) * 0.34 + southAnchor) * northSea
+      out[i] = x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
+  } else {
+    // 'inland': mapa regional sem mar nas bordas; bacias suaves no interior formam lagos quando waterPct > 0.
+    const rng = rngFor(seed, 'inland')
+    const basins = Array.from({ length: 2 }, () => ({
+      cx: 0.24 + rng() * 0.52,
+      cy: 0.24 + rng() * 0.52,
+      r: 0.18 + rng() * 0.1,
+    }))
+    for (let i = 0; i < n; i++) {
+      const u = points[2 * i] / w
+      const v = points[2 * i + 1] / h
+      const wu = u + 0.05 * noise(u * 3 + 10, v * 3)
+      const wv = v + 0.05 * noise(u * 3, v * 3 + 10)
+      let dip = 0
+      for (const b of basins) {
+        const d2 = ((wu - b.cx) * aspect) ** 2 + (wv - b.cy) ** 2
+        const f = Math.max(0, 1 - d2 / (b.r * b.r))
+        dip = Math.max(dip, f * f)
+      }
+      const low = (noise(u * aspect * 1.3, v * 1.3) + 1) / 2
+      const x = low * 0.38 + fbm(u, v) * 0.62 - dip * 0.28
+      out[i] = x
+      if (x < min) min = x
+      if (x > max) max = x
+    }
   }
+
   const span = max - min || 1
   for (let i = 0; i < n; i++) out[i] = round((out[i] - min) / span, ELEVATION_DECIMALS)
   return out

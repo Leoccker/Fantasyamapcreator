@@ -6,6 +6,7 @@ import { withoutAuto } from './items'
 import { clamp01 } from './math'
 import { settleStates, shrinkState } from './kingdoms'
 import { getMesh, type Mesh } from './mesh'
+import { mergeDerivedRivers, type RiverWidth } from './rivers'
 import { ELEVATION_DECIMALS, round, type MarkerKind, type RouteKind, type World } from './world'
 
 export type BrushTool = 'raise' | 'lower' | 'smooth' | 'biome' | 'kingdom'
@@ -25,6 +26,10 @@ export interface Brush {
   icon?: number
   /** Tipo ativo na ferramenta de traçar rotas (padrão: 'road'). */
   routeKind?: RouteKind
+  /** Modo ativo na ferramenta de rio: desenhar novo rio ou apagar existente (padrão: 'draw'). */
+  riverMode?: 'draw' | 'erase'
+  /** Largura desejada para rios desenhados à mão (padrão: 'medium'). */
+  riverWidth?: RiverWidth
 }
 
 export interface BrushSession {
@@ -136,7 +141,13 @@ function dab(s: BrushSession, x: number, y: number, b: Brush): void {
     if (erase) {
       for (const [i] of hits) {
         if (isWaterBiome(s.base.biome[i]) || s.override[i] === NO_BIOME) continue
-        s.naturalBiome ??= deriveFeatures({ ...s.base, biomeOverride: undefined, biomes: s.base.params.biomes }).biome
+        s.naturalBiome ??= deriveFeatures({
+          ...s.base,
+          biomeOverride: undefined,
+          biomes: s.base.params.biomes,
+          template: s.base.params.template,
+          climate: s.base.params.climate,
+        }).biome
         s.override[i] = NO_BIOME
         s.biome[i] = s.naturalBiome[i]
         touch(s, i)
@@ -191,7 +202,7 @@ export function previewSession(s: BrushSession): World | null {
   for (const i of s.touched) {
     const below = s.elevation[i] < base.seaLevel
     if (below === base.elevation[i] < base.seaLevel) continue // a lake above sea level stays a lake
-    if (below) biome[i] = Biome.Ocean
+    if (below) biome[i] = base.params.template === 'inland' ? Biome.Lake : Biome.Ocean
     else if (isWaterBiome(base.biome[i])) {
       // New land looks like its first land neighbor; the real biome comes with the commit.
       biome[i] = Biome.Grassland
@@ -222,9 +233,16 @@ export function commitSession(s: BrushSession): World | null {
     return { ...base, stateId: s.stateId, states }
   }
   const elevation = s.elevation.map((v) => round(v, ELEVATION_DECIMALS))
-  const features = deriveFeatures({ ...base, elevation, biomes: base.params.biomes })
+  const features = deriveFeatures({
+    ...base,
+    elevation,
+    biomes: base.params.biomes,
+    template: base.params.template,
+    climate: base.params.climate,
+  })
+  const rivers = mergeDerivedRivers(base.rivers, features.biome, features.rivers)
   const stateId = Uint16Array.from(base.stateId)
   settleStates(stateId, features.biome, { biome: base.biome, mesh: getMesh(base) })
-  return { ...base, elevation, ...features, stateId }
+  return { ...base, elevation, biome: features.biome, rivers, stateId }
 }
 

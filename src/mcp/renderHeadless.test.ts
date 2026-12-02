@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
-import { addIcon, addMarker, addRoute } from '../core/items'
+import { addIcon, addMarker, addRiver, addRoute } from '../core/items'
+import { findRiverPath } from '../core/rivers'
 import { generateRoads } from '../core/routes'
 import { patchSettings } from '../core/settings'
-import { ROAD_INK } from '../render/palette'
+import { RIVER, ROAD_INK } from '../render/palette'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -47,5 +48,27 @@ describe('renderHeadless', () => {
     const withoutRoutes = renderWorldSvg(w, { layers: { roads: false, seaRoutes: false } })
     expect(withoutRoutes).not.toContain(`stroke="${ROAD_INK}"`)
     expect(withoutRoutes).not.toContain('stroke-dasharray="8 6"')
+  })
+
+  it('renders manual rivers and inland/coast templates in headless SVG and PNG', () => {
+    const clean = { ...base, rivers: [] }
+    let best = 0
+    for (let i = 0; i < clean.elevation.length; i++) if (clean.elevation[i] > clean.elevation[best]) best = i
+    const cells = findRiverPath(clean, [{ x: clean.points[2 * best], y: clean.points[2 * best + 1] }], true)!
+    const [withRiver] = addRiver(clean, cells, { name: 'Rio Headless' })!
+
+    const svgOn = renderWorldSvg(withRiver, { layers: { rivers: true } })
+    expect(svgOn).toContain(`stroke="${RIVER}"`)
+    const svgOff = renderWorldSvg(withRiver, { layers: { rivers: false } })
+    expect(svgOff).not.toContain(`stroke="${RIVER}"`)
+
+    for (const template of ['inland', 'coast'] as const) {
+      const w = generate({ seed: `headless-${template}`, width: 800, height: 500, cellCount: 1500, continents: 2, waterPct: template === 'inland' ? 15 : 50, template })
+      const svg = renderWorldSvg(w)
+      expect(svg).toContain('mcpLandClip')
+      expect(svg).not.toMatch(/NaN|undefined|Infinity/)
+      const { png } = renderWorldPng(w, { maxWidth: 400 })
+      expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+    }
   })
 })

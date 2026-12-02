@@ -8,9 +8,11 @@ import { createBrushOverlay } from '../render/brushOverlay'
 import type { Layers } from '../render/draw'
 import { createMeasureOverlay } from '../render/measureOverlay'
 import type { Renderer } from '../render/renderer'
+import { createRiverOverlay } from '../render/riverOverlay'
 import { createRouteOverlay } from '../render/routeOverlay'
 import { centerOn, HOME, screenToWorld, transform, zoomAt, type View } from '../render/view'
 import { placeItem } from './gestures/place'
+import { createRiverDraft, type RiverDraft } from './gestures/river'
 import { createRouteDraft, type RouteDraft } from './gestures/route'
 import { startSelect } from './gestures/select'
 import { startStroke } from './gestures/stroke'
@@ -43,6 +45,10 @@ export interface MapInteractionOptions {
   onRouteDraft?(pointCount: number): void
   /** Comando disparado pelos botões Concluir/Cancelar do painel lateral. */
   routeCommand?: RouteCommand | null
+  /** Chamado quando muda a quantidade de âncoras no rascunho da ferramenta de rios. */
+  onRiverDraft?(pointCount: number): void
+  /** Comando disparado pelos botões Concluir/Cancelar da ferramenta de rios. */
+  riverCommand?: RouteCommand | null
 }
 
 const WHEEL_ZOOM = 0.0015 // zoom per wheel pixel
@@ -64,12 +70,15 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
   const [brushOverlay] = useState(createBrushOverlay)
   const [measureOverlay] = useState(createMeasureOverlay)
   const [routeOverlay] = useState(createRouteOverlay)
+  const [riverOverlay] = useState(createRiverOverlay)
   const live = useRef(opts)
   live.current = opts
   const view = useRef<View>(HOME)
   const measureRef = useRef<{ points: MeasurePoint[]; cursor: MeasurePoint | null; locked: boolean }>({ points: [], cursor: null, locked: false })
   const routeDraftRef = useRef<RouteDraft | null>(null)
   const lastRouteCount = useRef(0)
+  const riverDraftRef = useRef<RiverDraft | null>(null)
+  const lastRiverCount = useRef(0)
 
   const syncMeasure = useCallback(
     (points: MeasurePoint[], cursor: MeasurePoint | null, locked: boolean) => {
@@ -113,11 +122,17 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
   useEffect(() => rendererRef.current?.addOverlay(brushOverlay.overlay), [rendererRef, brushOverlay])
   useEffect(() => rendererRef.current?.addOverlay(measureOverlay.overlay), [rendererRef, measureOverlay])
   useEffect(() => rendererRef.current?.addOverlay(routeOverlay.overlay), [rendererRef, routeOverlay])
+  useEffect(() => rendererRef.current?.addOverlay(riverOverlay.overlay), [rendererRef, riverOverlay])
 
   // Limpa o rascunho de rota ao trocar de ferramenta, tipo de rota ou mapa.
   useEffect(() => {
     routeDraftRef.current?.cancel()
   }, [opts.tool, opts.brush.routeKind, opts.world.points])
+
+  // Limpa o rascunho/destaque de rio ao trocar ferramenta, modo, mapa, relevo, rios ou camada de rios.
+  useEffect(() => {
+    riverDraftRef.current?.cancel()
+  }, [opts.tool, opts.brush.riverMode, opts.world.points, opts.world.elevation, opts.world.biome, opts.world.rivers, opts.layers.rivers])
 
   // Executa Concluir/Cancelar disparado pelo painel lateral.
   useEffect(() => {
@@ -125,6 +140,12 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     if (opts.routeCommand.type === 'finish') routeDraftRef.current?.finish()
     else routeDraftRef.current?.cancel()
   }, [opts.routeCommand])
+
+  useEffect(() => {
+    if (!opts.riverCommand) return
+    if (opts.riverCommand.type === 'finish') riverDraftRef.current?.finish()
+    else riverDraftRef.current?.cancel()
+  }, [opts.riverCommand])
 
   // Clear ruler when leaving the ruler tool or when "Limpar medição" is clicked.
   useEffect(() => {
@@ -180,6 +201,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       layers: () => live.current.layers,
       renderer: () => rendererRef.current,
       commit: (w, msg) => live.current.onCommit(w, msg),
+      selection: () => live.current.selection,
       select: (s) => live.current.onSelect(s),
       worldPerPx: () => {
         const { world, pad } = live.current
@@ -196,6 +218,16 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       redraw()
     })
     routeDraftRef.current = routeDraft
+
+    const riverDraft = createRiverDraft(env, (state, count) => {
+      riverOverlay.setState(state)
+      if (count !== lastRiverCount.current) {
+        lastRiverCount.current = count
+        live.current.onRiverDraft?.(count)
+      }
+      redraw()
+    })
+    riverDraftRef.current = riverDraft
 
     /** Updates the brush circle and mouse cursor for the current state, then repaints. */
     const refresh = (e: PointerEvent | null) => {
@@ -262,6 +294,9 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else if (def.kind === 'route' && e.button === 2 && !space) {
         routeDraft.cancel()
         return
+      } else if (def.kind === 'river' && e.button === 2 && !space) {
+        riverDraft.cancel()
+        return
       } else if (e.button === 0 || (e.button === 2 && !space && shrinks(e))) {
         const [x, y] = toWorld(e)
         shrinking = shrinks(e)
@@ -271,6 +306,9 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         else if (def.kind === 'route') {
           const { px, py } = local(e)
           routeDraft.click(x, y, px, py)
+        } else if (def.kind === 'river') {
+          const { px, py } = local(e)
+          riverDraft.click(x, y, px, py)
         }
         // A click on the frame margin or beside the sheet must not create an item off the map.
         else if (def.kind === 'place' && x >= 0 && y >= 0 && x <= live.current.world.width && y <= live.current.world.height)
@@ -294,6 +332,9 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else if (toolDef(live.current.tool).kind === 'route') {
         const [x, y] = toWorld(e)
         routeDraft.hover(x, y)
+      } else if (toolDef(live.current.tool).kind === 'river') {
+        const [x, y] = toWorld(e)
+        riverDraft.hover(x, y)
       }
       refresh(e)
     }
@@ -312,6 +353,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         syncMeasure(measureRef.current.points, null, false)
       }
       if (toolDef(live.current.tool).kind === 'route') routeDraft.leave()
+      if (toolDef(live.current.tool).kind === 'river') riverDraft.leave()
       refresh(null)
     }
 
@@ -341,15 +383,21 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         endGesture(false)
         if (tool === 'measure') syncMeasure([], null, false)
         if (tool === 'route') routeDraft.cancel()
+        if (tool === 'river') riverDraft.cancel()
       } else if (e.key === 'Enter' && tool === 'route' && routeDraft.hasPoints()) {
         routeDraft.finish()
+      } else if (e.key === 'Enter' && tool === 'river' && riverDraft.hasPoints()) {
+        riverDraft.finish()
       } else if (e.key === 'Backspace' && tool === 'route' && routeDraft.hasPoints()) {
         routeDraft.popPoint()
+      } else if (e.key === 'Backspace' && tool === 'river' && riverDraft.hasPoints()) {
+        riverDraft.popPoint()
       } else if (e.key === 'Backspace' && tool === 'measure' && measureRef.current.points.length > 0) {
         const next = measureRef.current.points.slice(0, -1)
         syncMeasure(next, next.length ? measureRef.current.cursor : null, false)
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && selection.type !== 'state') {
-        live.current.onCommit(removeItem(world, selection), selection.type === 'route' ? 'Rota excluída.' : 'Removido.')
+        const msg = selection.type === 'route' ? 'Rota excluída.' : selection.type === 'river' ? 'Rio excluído.' : 'Removido.'
+        live.current.onCommit(removeItem(world, selection), msg)
         live.current.onSelect(null)
       } else return
       e.preventDefault()
@@ -375,8 +423,10 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       endGesture(false)
       routeDraft.cancel()
       routeDraftRef.current = null
+      riverDraft.cancel()
+      riverDraftRef.current = null
     }
-  }, [canvasRef, rendererRef, brushOverlay, routeOverlay, syncMeasure, zoomBy, step])
+  }, [canvasRef, rendererRef, brushOverlay, routeOverlay, riverOverlay, syncMeasure, zoomBy, step])
 
   /** For the on-map zoom buttons: the same steps as the keys, then a repaint. */
   return {
