@@ -1,6 +1,7 @@
 // Fantasy names from syllables, pure and seeded: the same rng gives the same names.
 // Each kingdom can use its own naming culture (distinct onset/vowel/coda and suffix tables).
 import { Biome } from './biomes'
+import type { MarkerKind } from './icons'
 
 export type NameKind = 'state' | 'city' | 'sea'
 
@@ -95,7 +96,58 @@ const CULTURES: Record<NameCulture, CultureTable> = {
 }
 
 const MAX_TRIES = 40
+const MAX_PLACE_NAME_LEN = 120
 const ROMAN = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X']
+
+/** PT-BR thematic composite templates for every MarkerKind: `{w}` = 2-syllable root, `{c}` = cultural city name. */
+const PLACE_PATTERNS: Record<MarkerKind, readonly string[]> = {
+  capital: ['{c}'],
+  city: ['{c}'],
+  town: ['{c}'],
+  village: ['{c}', '{c}', 'Aldeia de {w}', 'Povoado de {w}'],
+  port: ['Porto de {w}', 'Porto {w}', 'Cais de {w}', 'Enseada de {w}'],
+  farm: ['Fazenda {w}', 'Granja de {w}', 'Quinta de {w}', 'Campos de {w}'],
+  tavern: ['Estalagem de {w}', 'Taverna de {w}', 'Pouso de {w}', 'Albergue de {w}'],
+
+  castle: ['Castelo de {w}', 'Cidadela de {w}', 'Fortaleza de {w}', 'Alcácer de {w}'],
+  tower: ['Torre de {w}', 'Atalaia de {w}', 'Pináculo de {w}'],
+  fort: ['Forte de {w}', 'Forte {w}', 'Baluarte de {w}', 'Guarnição de {w}'],
+  watchtower: ['Vigia de {w}', 'Mirante de {w}', 'Sentinela de {w}'],
+  bridge: ['Ponte de {w}', 'Vau de {w}', 'Passagem de {w}'],
+  gate: ['Portão de {w}', 'Passo de {w}', 'Portas de {w}'],
+
+  temple: ['Templo de {w}', 'Catedral de {w}', 'Mosteiro de {w}', 'Abadia de {w}'],
+  shrine: ['Santuário de {w}', 'Altar de {w}', 'Ermida de {w}', 'Capela de {w}'],
+  wizard_tower: ['Torre Arcana de {w}', 'Pináculo de {w}', 'Observatório de {w}', 'Torre de {w}'],
+  portal: ['Portal de {w}', 'Fenda de {w}', 'Umbral de {w}', 'Limiar de {w}'],
+  stones: ['Pedras de {w}', 'Círculo de {w}', 'Monólitos de {w}', 'Menires de {w}'],
+  sacred_tree: ['Árvore de {w}', 'Bosque de {w}', 'Carvalho de {w}', 'Raiz de {w}'],
+
+  dungeon: ['Masmorra de {w}', 'Catacumbas de {w}', 'Cripta de {w}', 'Labirinto de {w}'],
+  cave: ['Caverna de {w}', 'Gruta de {w}', 'Antro de {w}', 'Furna de {w}'],
+  dragon_lair: ['Covil de {w}', 'Pico de {w}', 'Fossa de {w}', 'Ninho de {w}'],
+  mine: ['Minas de {w}', 'Mina de {w}', 'Escavação de {w}', 'Fosso de {w}'],
+  camp: ['Acampamento {w}', 'Bivaque de {w}', 'Reduto de {w}'],
+  graveyard: ['Cemitério de {w}', 'Necrópole de {w}', 'Túmulos de {w}'],
+  volcano: ['Monte {w}', 'Vulcão {w}', 'Caldeira de {w}', 'Pico de {w}'],
+  shipwreck: ['Naufrágio de {w}', 'Destroços de {w}', 'Recife de {w}', 'Casco de {w}'],
+  ruin: ['Ruínas de {w}', 'Vestígios de {w}', 'Relíquias de {w}', 'Antiga {w}'],
+  poi: ['Marco de {w}', 'Paragem de {w}'],
+}
+
+function makeWord(t: CultureTable, syllables: number, pick: <T>(a: readonly T[]) => T): string {
+  let w = ''
+  for (let k = 0; k < syllables; k++) w += pick(t.onsets) + pick(t.vowels) + (k === syllables - 1 ? pick(t.codas) : '')
+  return w.charAt(0).toUpperCase() + w.slice(1)
+}
+
+function claimUnique(used: Set<string>, make: () => string): string {
+  let name = make()
+  for (let t = 0; used.has(name.toLowerCase()) && t < MAX_TRIES; t++) name = make()
+  for (let k = 0; used.has(name.toLowerCase()); k++) name = `${name.replace(/ [IVX]+$/, '')} ${ROMAN[k] ?? k + 2}`
+  used.add(name.toLowerCase())
+  return name
+}
 
 /** Suggests a thematic naming culture from a kingdom's dominant biome and mountain fraction. */
 export function cultureForGeography(dominantBiome: Biome, mountainShare: number): NameCulture {
@@ -132,22 +184,33 @@ export function makeNamer(
 ): (kind: NameKind, culture?: NameCulture) => string {
   const used = new Set([...taken].map((t) => t.toLowerCase()))
   const pick = <T,>(a: readonly T[]) => a[Math.floor(rng() * a.length)]
-  const word = (t: CultureTable, syllables: number) => {
-    let w = ''
-    for (let k = 0; k < syllables; k++) w += pick(t.onsets) + pick(t.vowels) + (k === syllables - 1 ? pick(t.codas) : '')
-    return w.charAt(0).toUpperCase() + w.slice(1)
-  }
   const make = (kind: NameKind, culture: NameCulture) => {
     const t = CULTURES[culture] ?? CULTURES.classic
-    if (kind === 'state') return word(t, 2) + pick(t.stateSuffix)
-    if (kind === 'sea') return `${pick(t.seaPrefix)} ${word(t, 2)}`
-    return word(t, 2 + Math.floor(rng() * 2)) + pick(t.citySuffix).trim()
+    if (kind === 'state') return makeWord(t, 2, pick) + pick(t.stateSuffix)
+    if (kind === 'sea') return `${pick(t.seaPrefix)} ${makeWord(t, 2, pick)}`
+    return makeWord(t, 2 + Math.floor(rng() * 2), pick) + pick(t.citySuffix).trim()
   }
-  return (kind, culture = defaultCulture) => {
-    let name = make(kind, culture)
-    for (let t = 0; used.has(name.toLowerCase()) && t < MAX_TRIES; t++) name = make(kind, culture)
-    for (let k = 0; used.has(name.toLowerCase()); k++) name = `${name.replace(/ [IVX]+$/, '')} ${ROMAN[k] ?? k + 2}`
-    used.add(name.toLowerCase())
-    return name
+  return (kind, culture = defaultCulture) => claimUnique(used, () => make(kind, culture))
+}
+
+/**
+ * Generates thematic PT-BR names for any MarkerKind using the local naming culture
+ * (e.g. "Forte de Valdor", "Ruínas de Kaelen", "Monte Drakar"), deduplicating case-insensitively.
+ */
+export function makePlaceNamer(
+  rng: () => number,
+  taken: Iterable<string> = [],
+  defaultCulture: NameCulture = 'classic',
+): (kind: MarkerKind, culture?: NameCulture) => string {
+  const used = new Set([...taken].map((t) => t.toLowerCase()))
+  const pick = <T,>(a: readonly T[]) => a[Math.floor(rng() * a.length)]
+  const make = (kind: MarkerKind, culture: NameCulture) => {
+    const t = CULTURES[culture] ?? CULTURES.classic
+    const pattern = pick(PLACE_PATTERNS[kind])
+    const raw = pattern.includes('{c}')
+      ? pattern.replace('{c}', makeWord(t, 2 + Math.floor(rng() * 2), pick) + pick(t.citySuffix).trim())
+      : pattern.replace('{w}', makeWord(t, 2, pick))
+    return raw.slice(0, MAX_PLACE_NAME_LEN)
   }
+  return (kind, culture = defaultCulture) => claimUnique(used, () => make(kind, culture))
 }

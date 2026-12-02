@@ -138,14 +138,27 @@ export const MARKER_KINDS = Object.keys(ICONS) as MarkerKind[]
 /** The catalog entry, typed so optional flags (big, italic, named) can be read on any kind. */
 export const iconDef = (kind: MarkerKind): IconDef => ICONS[kind]
 
+export const ICON_GROUP_IDS = ['settlements', 'fortifications', 'sacred', 'dangers', 'other'] as const
+export type IconGroupId = (typeof ICON_GROUP_IDS)[number]
+export const PLACE_CATEGORIES = ['settlements', 'fortifications', 'sacred', 'dangers'] as const
+export type PlaceCategory = (typeof PLACE_CATEGORIES)[number]
+
 /** Picker order. Every kind is in exactly one group. */
-export const ICON_GROUPS: { name: string; kinds: MarkerKind[] }[] = [
-  { name: 'Povoados', kinds: ['capital', 'city', 'town', 'village', 'port', 'farm', 'tavern'] },
-  { name: 'Fortificações', kinds: ['castle', 'tower', 'fort', 'watchtower', 'bridge', 'gate'] },
-  { name: 'Sagrado e magia', kinds: ['temple', 'shrine', 'wizard_tower', 'portal', 'stones', 'sacred_tree'] },
-  { name: 'Perigos e masmorras', kinds: ['dungeon', 'cave', 'dragon_lair', 'mine', 'camp', 'graveyard', 'volcano', 'shipwreck', 'ruin'] },
-  { name: 'Outros', kinds: ['poi'] },
+export const ICON_GROUPS: readonly { id: IconGroupId; name: string; kinds: readonly MarkerKind[] }[] = [
+  { id: 'settlements', name: 'Povoados', kinds: ['capital', 'city', 'town', 'village', 'port', 'farm', 'tavern'] },
+  { id: 'fortifications', name: 'Fortificações', kinds: ['castle', 'tower', 'fort', 'watchtower', 'bridge', 'gate'] },
+  { id: 'sacred', name: 'Sagrado e magia', kinds: ['temple', 'shrine', 'wizard_tower', 'portal', 'stones', 'sacred_tree'] },
+  { id: 'dangers', name: 'Perigos e masmorras', kinds: ['dungeon', 'cave', 'dragon_lair', 'mine', 'camp', 'graveyard', 'volcano', 'shipwreck', 'ruin'] },
+  { id: 'other', name: 'Outros', kinds: ['poi'] },
 ]
+
+export const ICON_GROUP_NAMES = Object.fromEntries(ICON_GROUPS.map((g) => [g.id, g.name])) as Record<IconGroupId, string>
+
+const KIND_TO_GROUP = Object.fromEntries(
+  ICON_GROUPS.flatMap((g) => g.kinds.map((k) => [k, g.id])),
+) as Record<MarkerKind, IconGroupId>
+
+export const markerCategory = (kind: MarkerKind): IconGroupId => KIND_TO_GROUP[kind]
 
 /** An uploaded image, saved in the map as a small PNG/WebP data URL. */
 export interface CustomIcon {

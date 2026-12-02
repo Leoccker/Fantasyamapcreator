@@ -1,13 +1,17 @@
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { BIOME_NAMES, LAND_BIOMES, type LandBiome } from '../core/biomes'
+import { ICON_GROUP_NAMES, PLACE_CATEGORIES, type PlaceCategory } from '../core/icons'
 import { SIZES, sizeById, type SizeId } from '../core/mapSize'
 import {
   CLIMATE_MODE_NAMES,
   CLIMATE_MODES,
   LIMITS,
+  PLACE_DENSITIES,
+  PLACE_DENSITY_NAMES,
   WORLD_TEMPLATE_NAMES,
   WORLD_TEMPLATES,
   type ClimateMode,
+  type PlaceDensity,
   type WorldTemplate,
 } from '../core/world'
 import { BIOME_COLORS } from '../render/palette'
@@ -19,6 +23,7 @@ export type GenForm = {
   biomes: LandBiome[]
   template: WorldTemplate
   climate: ClimateMode
+  placesDensity: PlaceDensity
 } & Record<keyof typeof LIMITS, string>
 
 interface Props {
@@ -28,12 +33,15 @@ interface Props {
   onRandomSeed(): void
   /** Re-creates only the kingdoms (and their generated places), keeping relief and hand-made places. */
   onGenerateKingdoms(): void
+  /** Regera apenas os lugares automáticos (ou categorias escolhidas), mantendo relevo, reinos e itens manuais. */
+  onGeneratePlaces(categories: PlaceCategory[]): void
   /** Gera estradas entre cidades/capitais e rotas marítimas entre portos, preservando rotas manuais. */
   onGenerateRoads(): void
 }
 
-export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGenerateKingdoms, onGenerateRoads }: Props) {
-  const set = (k: Exclude<keyof GenForm, 'biomes' | 'size' | 'template' | 'climate'>) => (e: { target: { value: string } }) =>
+export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGenerateKingdoms, onGeneratePlaces, onGenerateRoads }: Props) {
+  const [placeCats, setPlaceCats] = useState<PlaceCategory[]>([...PLACE_CATEGORIES])
+  const set = (k: Exclude<keyof GenForm, 'biomes' | 'size' | 'template' | 'climate' | 'placesDensity'>) => (e: { target: { value: string } }) =>
     onChange({ ...form, [k]: e.target.value })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -127,6 +135,16 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
         Reinos
         <input type="number" step={1} min={LIMITS.kingdoms[0]} max={LIMITS.kingdoms[1]} value={form.kingdoms} onChange={set('kingdoms')} />
       </label>
+      <label>
+        Lugares automáticos
+        <select value={form.placesDensity} onChange={(e) => onChange({ ...form, placesDensity: e.target.value as PlaceDensity })}>
+          {PLACE_DENSITIES.map((d) => (
+            <option key={d} value={d}>
+              {PLACE_DENSITY_NAMES[d]}
+            </option>
+          ))}
+        </select>
+      </label>
       <fieldset className="biome-set">
         <legend>Biomas que podem aparecer</legend>
         {LAND_BIOMES.map((b) => {
@@ -152,13 +170,44 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
           Gerar reinos
         </button>
       </div>
-      <button
-        type="button"
-        onClick={onGenerateRoads}
-        title="Gera estradas entre cidades e capitais e rotas marítimas entre portos, mantendo as rotas feitas à mão"
-      >
-        Gerar estradas
-      </button>
+      <div className="row">
+        <button
+          type="button"
+          onClick={() => onGeneratePlaces(placeCats)}
+          title="Regera apenas os lugares automáticos das categorias marcadas, mantendo relevo, reinos, capitais e marcadores manuais"
+        >
+          Gerar lugares
+        </button>
+        <button
+          type="button"
+          onClick={onGenerateRoads}
+          title="Gera estradas entre cidades e capitais e rotas marítimas entre portos, mantendo as rotas feitas à mão"
+        >
+          Gerar estradas
+        </button>
+      </div>
+      <details className="place-cats">
+        <summary>
+          Categorias de lugares ({placeCats.length}/{PLACE_CATEGORIES.length})
+        </summary>
+        <div className="place-cats-list">
+          {PLACE_CATEGORIES.map((cat) => {
+            const on = placeCats.includes(cat)
+            return (
+              <label key={cat} className="check">
+                <input
+                  type="checkbox"
+                  checked={on}
+                  disabled={on && placeCats.length === 1}
+                  onChange={() => setPlaceCats(PLACE_CATEGORIES.filter((c) => (c === cat ? !on : placeCats.includes(c))))}
+                />
+                {ICON_GROUP_NAMES[cat]}
+              </label>
+            )
+          })}
+          <p className="hint">Escolha quais grupos o botão “Gerar lugares” vai regerar.</p>
+        </div>
+      </details>
     </form>
   )
 }

@@ -5,11 +5,13 @@ import { generateGazetteer } from '../core/gazetteer'
 import { DEFAULTS, generate, type GenInput } from '../core/generate'
 import { createHistory } from '../core/history'
 import { generateFromMask } from '../core/importMask'
+import type { PlaceCategory } from '../core/icons'
 import { addIcon, addState, findItem, hasHandEdits, itemCenter, itemExists, patchItem, removeIcon, removeItem, rerollStateNames, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
 import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveWorldEvent } from '../core/liveProtocol'
 import { radiusDefault, radiusMax, scaleRadius, sizeById, sizeOfWorld } from '../core/mapSize'
 import { measurePath, type MeasurePoint } from '../core/measure'
+import { generatePlaces } from '../core/places'
 import { generateAllRoutes } from '../core/routes'
 import { patchSettings } from '../core/settings'
 import { LIMITS, parseWorld, ROUTE_KIND_NAMES, serializeWorld, type World } from '../core/world'
@@ -46,6 +48,7 @@ const toForm = (w: World): GenForm => ({
   biomes: w.params.biomes,
   template: w.params.template ?? 'continents',
   climate: w.params.climate ?? 'northCold',
+  placesDensity: w.params.placesDensity ?? 'normal',
 })
 
 function fromForm(f: GenForm): Required<GenInput> {
@@ -58,6 +61,7 @@ function fromForm(f: GenForm): Required<GenInput> {
     biomes: f.biomes,
     template: f.template,
     climate: f.climate,
+    placesDensity: f.placesDensity,
   }
   for (const k of PARAM_KEYS) {
     const n = f[k].trim() === '' ? NaN : Math.round(Number(f[k]))
@@ -124,6 +128,7 @@ export function App() {
   const [riverPointCount, setRiverPointCount] = useState(0)
   const [riverCommand, setRiverCommand] = useState<RouteCommand | null>(null)
   const kingdomVariant = useRef(0) // each "Gerar reinos" click gives a new layout
+  const placesVariant = useRef(0) // each "Gerar lugares" click gives a fresh layout
   const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
   // Every history change goes with a setWorld, which re-renders the undo/redo buttons.
@@ -214,8 +219,24 @@ export function App() {
 
   /** New kingdoms (and their generated places) on the current terrain; hand-made places are kept. Undoable. */
   function regenerateKingdoms() {
-    const count = fromForm(form).kingdoms
-    commit(generateKingdoms(world, count, ++kingdomVariant.current), count ? 'Reinos gerados.' : 'Reinos removidos.')
+    const { kingdoms: count, placesDensity } = fromForm(form)
+    const variant = ++kingdomVariant.current
+    let next = generateKingdoms(world, count, variant)
+    if (placesDensity !== 'none') next = generatePlaces(next, { density: placesDensity, variant: ++placesVariant.current })
+    commit(next, count ? 'Reinos gerados.' : 'Reinos removidos.')
+    setSelection(null)
+  }
+
+  /** Regera apenas os lugares automáticos das categorias escolhidas, preservando terreno, reinos, capitais e marcadores manuais. */
+  function regeneratePlaces(categories: PlaceCategory[]) {
+    const density = fromForm(form).placesDensity
+    const next = generatePlaces(world, { density, categories, variant: ++placesVariant.current })
+    if (next === world) {
+      say(density === 'none' ? 'Nenhum lugar automático para remover.' : 'Nenhum lugar gerado neste terreno.')
+      return
+    }
+    const autoCount = next.markers.filter((m) => m.auto && m.kind !== 'capital').length
+    commit(next, density === 'none' ? 'Lugares automáticos removidos.' : `Lugares gerados (${autoCount}).`)
     setSelection(null)
   }
 
@@ -424,6 +445,7 @@ export function App() {
             // only Math.random in the app; it stays outside generate()
             onRandomSeed={() => regenerate({ ...form, seed: Math.random().toString(36).slice(2, 8) })}
             onGenerateKingdoms={regenerateKingdoms}
+            onGeneratePlaces={regeneratePlaces}
             onGenerateRoads={regenerateRoads}
           />
         </Section>

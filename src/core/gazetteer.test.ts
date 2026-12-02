@@ -43,7 +43,7 @@ describe('gazetteer em Markdown', () => {
   })
 
   it('funciona em mapa sem reinos e sem marcadores', () => {
-    const w = generate({ seed: 'vazio', width: 400, height: 300, continents: 1, waterPct: 60, cellCount: 1000, kingdoms: 0 })
+    const w = generate({ seed: 'vazio', width: 400, height: 300, continents: 1, waterPct: 60, cellCount: 1000, kingdoms: 0, placesDensity: 'none' })
     const md = generateGazetteer(w)
     expect(md).toContain('# vazio')
     expect(md).toContain('0 reinos · 0 lugares')

@@ -157,6 +157,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .gen-form .field .row button { flex: none; } /* the dice button: only as wide as its icon */
 .biome-set { border: 1px solid var(--ink); margin: 0; padding: 2px 8px 8px; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 0.9rem; }
 .biome-set legend { padding: 0 4px; }
+.place-cats { border: 1px solid var(--ink); padding: 4px 8px; font-size: 0.9rem; }
+.place-cats > summary { cursor: pointer; }
+.place-cats-list { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
 .gen-form button[type='submit'] { background: var(--ink); color: var(--paper); }
 .gen-form button[type='submit']:hover { background: #5a4430; }
 .map-settings { display: flex; flex-direction: column; gap: 6px; }
