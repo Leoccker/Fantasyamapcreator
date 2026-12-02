@@ -92,28 +92,41 @@ function countLandIslands(w: ReturnType<typeof generate>): number {
 }
 
 describe('compatibilidade byte-a-byte e tipos de mundo/clima', () => {
-  it('semente antiga com padrões gera mapa idêntico byte-a-byte ao v9', () => {
+  it('semente antiga preserva relevo/rios/reinos byte-a-byte ao v9 (e hash exato com placesDensity: none)', () => {
     const baseInput: GenInput = { seed: 'compat-v9', width: 400, height: 300, continents: 2, waterPct: 60, cellCount: 1500, kingdoms: 2 }
+    const v9 = generate({ ...baseInput, placesDensity: 'none' })
     const w = generate(baseInput)
-    const explicit = generate({ ...baseInput, template: 'continents', climate: 'northCold' })
+    const explicit = generate({ ...baseInput, template: 'continents', climate: 'northCold', placesDensity: 'normal' })
     expect(explicit).toEqual(w)
     expect(w.params.template).toBeUndefined()
     expect(w.params.climate).toBeUndefined()
+    expect(w.params.placesDensity).toBeUndefined()
 
-    const payload = JSON.stringify({
-      seaLevel: w.seaLevel,
-      points: [...w.points],
-      elevation: [...w.elevation],
-      biome: [...w.biome],
-      rivers: w.rivers.map((r) => ({ cells: r.cells, flow: r.flow })),
-      stateId: [...w.stateId],
-      states: w.states,
-      markers: w.markers,
-      labels: w.labels,
-      nextId: w.nextId,
+    // Com placesDensity: 'none', o snapshot completo continua 100% idêntico byte-a-byte ao v9.
+    const v9Payload = JSON.stringify({
+      seaLevel: v9.seaLevel,
+      points: [...v9.points],
+      elevation: [...v9.elevation],
+      biome: [...v9.biome],
+      rivers: v9.rivers.map((r) => ({ cells: r.cells, flow: r.flow })),
+      stateId: [...v9.stateId],
+      states: v9.states,
+      markers: v9.markers,
+      labels: v9.labels,
+      nextId: v9.nextId,
     })
-    const hash = createHash('sha256').update(payload).digest('hex')
-    expect(hash).toBe('c6152261e2d1ffd253d2426079271e7ebb0348c0831a900ee0708749e3318d35')
+    expect(createHash('sha256').update(v9Payload).digest('hex')).toBe('c6152261e2d1ffd253d2426079271e7ebb0348c0831a900ee0708749e3318d35')
+
+    // No padrão ('normal'), terreno, rios, reinos e rótulos permanecem idênticos ao v9, somando os novos lugares automáticos.
+    expect(w.seaLevel).toBe(v9.seaLevel)
+    expect(w.points).toEqual(v9.points)
+    expect(w.elevation).toEqual(v9.elevation)
+    expect(w.biome).toEqual(v9.biome)
+    expect(w.rivers).toEqual(v9.rivers)
+    expect(w.stateId).toEqual(v9.stateId)
+    expect(w.states).toEqual(v9.states)
+    expect(w.labels).toEqual(v9.labels)
+    expect(w.markers.some((m) => m.kind !== 'capital' && m.kind !== 'town')).toBe(true)
   })
 
   it.each(WORLD_TEMPLATES)('template "%s" gera um mapa válido e determinístico', (template) => {

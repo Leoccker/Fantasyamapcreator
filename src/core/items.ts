@@ -4,7 +4,7 @@ import { clamp } from './math'
 import { KINGDOM_COLORS, stateCenter } from './kingdoms'
 import { iconDef, isIconSrc, ICON_LIMITS, type CustomIcon } from './icons'
 import { getMesh } from './mesh'
-import { makeNamer, NAME_CULTURES, type NameCulture, type NameKind } from './names'
+import { makeNamer, makePlaceNamer, NAME_CULTURES, type NameCulture, type NameKind } from './names'
 import { normalizeFlatPoints } from './polyline'
 import { computeManualRiverFlow, nextRiverId, normalizeRiverWaypoints, riverMidpoint, riverPolyline, type RiverWidth } from './rivers'
 import { rngFor } from './rng'
@@ -215,21 +215,24 @@ export function rerollStateNames(w: World, stateId: number, salt = 0): World {
   if (!st) return w
   const culture = st.culture ?? 'classic'
   const mesh = getMesh(w)
-  const ownedSettlementIds = new Set<number>()
+  const ownedMarkerIds = new Set<number>()
   for (const m of w.markers) {
-    if (!iconDef(m.kind).named) continue
-    if (m.id === st.capital || w.stateId[mesh.delaunay.find(m.x, m.y)] === stateId) ownedSettlementIds.add(m.id)
+    // Reroll all named settlements (including manual) and all auto-generated thematic places inside the kingdom.
+    if (!iconDef(m.kind).named && !m.auto) continue
+    if (m.id === st.capital || w.stateId[mesh.delaunay.find(m.x, m.y)] === stateId) ownedMarkerIds.add(m.id)
   }
   const taken = [
     ...w.states.filter((s) => s.id !== stateId).map((s) => s.name),
-    ...w.markers.filter((m) => !ownedSettlementIds.has(m.id)).map((m) => m.name),
+    ...w.markers.filter((m) => !ownedMarkerIds.has(m.id)).map((m) => m.name),
     ...w.labels.filter((l) => l.text !== st.name).map((l) => l.text),
   ]
-  const namer = makeNamer(rngFor(w.seed, `reroll:${stateId}:${culture}:${salt}`), taken, culture)
+  const rng = rngFor(w.seed, `reroll:${stateId}:${culture}:${salt}`)
+  const namer = makeNamer(rng, taken, culture)
   const newName = namer('state')
+  const placeNamer = makePlaceNamer(rngFor(w.seed, `reroll:${stateId}:${culture}:${salt}:places`), [...taken, newName], culture)
   const states = w.states.map((s) => (s.id === stateId ? withoutAuto({ ...s, name: newName }) : s))
   const labels = w.labels.map((l) => (l.text === st.name ? withoutAuto({ ...l, text: newName }) : l))
-  const markers = w.markers.map((m) => (ownedSettlementIds.has(m.id) ? withoutAuto({ ...m, name: namer('city') }) : m))
+  const markers = w.markers.map((m) => (ownedMarkerIds.has(m.id) ? withoutAuto({ ...m, name: placeNamer(m.kind, culture) }) : m))
   return { ...w, states, labels, markers }
 }
 

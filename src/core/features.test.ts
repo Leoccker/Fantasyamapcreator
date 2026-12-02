@@ -51,8 +51,8 @@ describe('formato v2', () => {
   })
 
   it('arquivo v1 (sem biomas/rios) é migrado igual ao gerado', () => {
-    // A v1 file predates fantasy biomes: it was generated with the classic ones only.
-    const old = generate({ ...input, biomes: CLASSIC_BIOMES })
+    // A v1 file predates fantasy biomes and auto places: it was generated with classic biomes only and no places.
+    const old = generate({ ...input, biomes: CLASSIC_BIOMES, placesDensity: 'none' })
     const o = JSON.parse(serializeWorld(old))
     delete o.biome
     delete o.rivers

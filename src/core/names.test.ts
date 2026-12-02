@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Biome } from './biomes'
-import { cultureForGeography, makeNamer, NAME_CULTURES } from './names'
+import { MARKER_KINDS } from './icons'
+import { cultureForGeography, makeNamer, makePlaceNamer, NAME_CULTURES } from './names'
 import { rngFor } from './rng'
 
 describe('nomes', () => {
@@ -46,5 +47,22 @@ describe('nomes', () => {
     expect(cultureForGeography(Biome.Desert, 0.1)).toBe('desert')
     expect(cultureForGeography(Biome.Grassland, 0.5)).toBe('dwarven')
     expect(cultureForGeography(Biome.Swamp, 0.1)).toBe('celtic')
+  })
+
+  it('makePlaceNamer gera nomes temáticos determinísticos e únicos para todos os tipos e culturas', () => {
+    const a = makePlaceNamer(rngFor('places-name', 'test'))
+    const b = makePlaceNamer(rngFor('places-name', 'test'))
+    const seen = new Set<string>()
+    for (const kind of MARKER_KINDS) {
+      for (const culture of NAME_CULTURES) {
+        const na = a(kind, culture)
+        const nb = b(kind, culture)
+        expect(na).toBe(nb)
+        expect(na.trim().length).toBeGreaterThan(2)
+        expect(na.length).toBeLessThanOrEqual(120)
+        expect(seen.has(na.toLowerCase())).toBe(false)
+        seen.add(na.toLowerCase())
+      }
+    }
   })
 })

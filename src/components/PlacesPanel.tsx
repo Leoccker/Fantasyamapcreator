@@ -1,11 +1,12 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { ICON_GROUP_NAMES, ICON_GROUPS, markerCategory, type IconGroupId } from '../core/icons'
 import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/items'
 import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
 import { getMesh } from '../core/mesh'
 import { CULTURE_NAMES, NAME_CULTURES, type NameCulture } from '../core/names'
 import { RIVER_WIDTH_NAMES, riverLengthUnits, riverMaxFlow, riverWidthClass, type RiverWidth } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
-import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type MarkerKind, type RouteKind, type World } from '../core/world'
+import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
 import { DraftInput } from './DraftInput'
 import { IconPicker } from './IconPicker'
 
@@ -20,14 +21,11 @@ interface Props {
 }
 
 type PlaceGroupId = 'states' | 'markers' | 'routes' | 'rivers' | 'labels'
-type MarkerFilterId = 'capital' | 'city' | 'town' | 'other'
 
-const MARKER_FILTER_OPTIONS: readonly { id: MarkerFilterId; label: string }[] = [
-  { id: 'capital', label: 'Capital' },
-  { id: 'city', label: 'Cidade' },
-  { id: 'town', label: 'Vila' },
-  { id: 'other', label: 'Outros' },
-]
+const MARKER_FILTER_OPTIONS: readonly { id: IconGroupId; label: string }[] = ICON_GROUPS.map((g) => ({
+  id: g.id,
+  label: g.name,
+}))
 const ROUTE_FILTER_OPTIONS: readonly { id: RouteKind; label: string }[] = ROUTE_KINDS.map((id) => ({
   id,
   label: ROUTE_KIND_NAMES[id],
@@ -38,9 +36,6 @@ const RIVER_FILTER_OPTIONS: readonly { id: RiverWidth; label: string }[] = [
   { id: 'narrow', label: 'Pequenos' },
 ]
 
-const markerBucket = (kind: MarkerKind): MarkerFilterId =>
-  kind === 'capital' || kind === 'city' || kind === 'town' ? kind : 'other'
-
 /** Case- and accent-insensitive "contains". */
 const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 /** Editor input guards: ignore empty names/texts and non-numbers. */
@@ -50,7 +45,13 @@ const nonEmpty = (f: (v: string) => void) => (v: string) => v.trim() && f(v.trim
 export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onAddState, onRerollStateNames }: Props) {
   const [query, setQuery] = useState('')
   const [closed, setClosed] = useState<Partial<Record<PlaceGroupId, boolean>>>({})
-  const [markerFilter, setMarkerFilter] = useState<Record<MarkerFilterId, boolean>>({ capital: true, city: true, town: true, other: true })
+  const [markerFilter, setMarkerFilter] = useState<Record<IconGroupId, boolean>>({
+    settlements: true,
+    fortifications: true,
+    sacred: true,
+    dangers: true,
+    other: true,
+  })
   const [routeFilter, setRouteFilter] = useState<Record<RouteKind, boolean>>({ road: true, trail: true, sea: true })
   const [riverFilter, setRiverFilter] = useState<Record<RiverWidth, boolean>>({ wide: true, medium: false, narrow: false })
   const searchRef = useRef<HTMLInputElement>(null)
@@ -62,7 +63,10 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
   const q = norm(query.trim())
   const match = (...texts: string[]) => !q || texts.some((t) => norm(t).includes(q))
   const states = world.states.filter((s) => match(s.name, CULTURE_NAMES[s.culture ?? 'classic']))
-  const markers = world.markers.filter((m) => (q || markerFilter[markerBucket(m.kind)]) && match(m.name, m.notes, markerKindName(world, m)))
+  const markers = world.markers.filter((m) => {
+    const cat = markerCategory(m.kind)
+    return (q || markerFilter[cat]) && match(m.name, m.notes, markerKindName(world, m), ICON_GROUP_NAMES[cat])
+  })
   const labels = world.labels.filter((l) => match(l.text))
   const routes = world.routes.filter((r) => (q || routeFilter[r.kind]) && match(r.name ?? '', ROUTE_KIND_NAMES[r.kind]))
   const maxRiverFlow = riverMaxFlow(world.rivers)

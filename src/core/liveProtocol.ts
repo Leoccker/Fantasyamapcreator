@@ -138,6 +138,7 @@ const REASON_LABELS: Record<string, string> = {
   load_world: 'IA carregou um mapa.',
   brush_stroke: 'IA esculpiu o mapa com pincel.',
   regenerate_kingdoms: 'IA regerou os reinos.',
+  regenerate_places: 'IA regerou os lugares do mapa.',
   manage_markers: 'IA atualizou marcadores.',
   manage_labels: 'IA atualizou rótulos.',
   manage_kingdoms: 'IA atualizou reinos.',

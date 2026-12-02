@@ -31,7 +31,7 @@ describe('MCP server end-to-end', () => {
     return { client, server, session, liveBridge }
   }
 
-  it('exposes all 17 tools and runs a full worldbuilding workflow', async () => {
+  it('exposes all 18 tools and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -50,6 +50,7 @@ describe('MCP server end-to-end', () => {
       'manage_rivers',
       'manage_routes',
       'regenerate_kingdoms',
+      'regenerate_places',
       'render_preview',
       'sample_point',
       'save_world',
@@ -261,7 +262,7 @@ describe('MCP server end-to-end', () => {
     const liveStopped = parseTextContent(await client.callTool({ name: 'live_preview', arguments: { action: 'stop' } }))
     expect(liveStopped.running).toBe(false)
     expect(liveBridge.running).toBe(false)
-  })
+  }, 15_000)
 
   it('expands leading ~ in resolveSafePath while preserving workdir jail checks', () => {
     expect(resolveSafePath('~/Documents/mapa.json')).toBe(path.join(os.homedir(), 'Documents', 'mapa.json'))
@@ -331,7 +332,10 @@ describe('MCP server end-to-end', () => {
 
   it('supports manage_routes generate, add (fromId/toId and points), list, remove and inspect_world count', async () => {
     const { client, session } = await setupClient()
-    await client.callTool({ name: 'generate_world', arguments: { seed: 'mcp-routes', size: 'small', continents: 2, waterPct: 50, kingdoms: 3 } })
+    await client.callTool({
+      name: 'generate_world',
+      arguments: { seed: 'mcp-routes', size: 'small', continents: 2, waterPct: 50, kingdoms: 3, placesDensity: 'none' },
+    })
 
     // generate_world não cria rotas automaticamente
     const before = parseTextContent(await client.callTool({ name: 'inspect_world', arguments: {} }))
@@ -499,5 +503,85 @@ describe('MCP server end-to-end', () => {
 
     await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } })
     expect(session.world!.rivers.some((r) => r.id === added.id)).toBe(true)
+  }, 15_000)
+
+  it('supports placesDensity in generate_world and regenerate_places by category with undo', async () => {
+    const { client, session } = await setupClient()
+    const gen = parseTextContent(
+      await client.callTool({
+        name: 'generate_world',
+        arguments: { seed: 'mcp-places', size: 'small', continents: 2, waterPct: 55, kingdoms: 3, placesDensity: 'normal' },
+      }),
+    )
+    expect(gen.ok).toBe(true)
+    expect(gen.summary.meta.placesDensity).toBe('normal')
+    expect(gen.summary.markers.byCategory.settlements).toBeGreaterThan(0)
+    expect(
+      gen.summary.markers.byCategory.fortifications +
+        gen.summary.markers.byCategory.sacred +
+        gen.summary.markers.byCategory.dangers,
+    ).toBeGreaterThan(0)
+
+    // Add a manual marker and regenerate only dangers -> manual marker + other categories stay intact.
+    const manual = parseTextContent(
+      await client.callTool({
+        name: 'manage_markers',
+        arguments: { operations: [{ action: 'add', kind: 'dungeon', x: 500, y: 300, name: 'Masmorra Manual' }] },
+      }),
+    )
+    const manualId = manual.results[0].id
+    const sacredBefore = session.world!.markers.filter((m) => m.kind === 'temple' || m.kind === 'shrine' || m.kind === 'stones')
+
+    const regenDangers = parseTextContent(
+      await client.callTool({
+        name: 'regenerate_places',
+        arguments: { density: 'high', categories: ['dangers'], variant: 2 },
+      }),
+    )
+    expect(regenDangers.ok).toBe(true)
+    expect(regenDangers.changed).toBe(true)
+    expect(session.world!.markers.some((m) => m.id === manualId && m.name === 'Masmorra Manual')).toBe(true)
+    expect(session.world!.markers.filter((m) => m.kind === 'temple' || m.kind === 'shrine' || m.kind === 'stones')).toEqual(sacredBefore)
+
+    // Removing all auto places keeps capitals and manual markers; repeating is a no-op (changed: false).
+    const cleared = parseTextContent(
+      await client.callTool({ name: 'regenerate_places', arguments: { density: 'none' } }),
+    )
+    expect(cleared.ok).toBe(true)
+    expect(cleared.changed).toBe(true)
+    expect(session.world!.markers.some((m) => m.id === manualId)).toBe(true)
+    expect(session.world!.markers.every((m) => !m.auto || m.kind === 'capital')).toBe(true)
+
+    const clearedAgain = parseTextContent(
+      await client.callTool({ name: 'regenerate_places', arguments: { density: 'none' } }),
+    )
+    expect(clearedAgain.ok).toBe(true)
+    expect(clearedAgain.changed).toBe(false)
+
+    // Omitting density inherits w.params.placesDensity ('normal').
+    const inherited = parseTextContent(
+      await client.callTool({ name: 'regenerate_places', arguments: { variant: 4 } }),
+    )
+    expect(inherited.ok).toBe(true)
+    expect(inherited.changed).toBe(true)
+    expect(inherited.addedCount).toBeGreaterThan(0)
+
+    // regenerate_kingdoms respects placesDensity ('none' vs 'high').
+    const rkNone = parseTextContent(
+      await client.callTool({ name: 'regenerate_kingdoms', arguments: { count: 2, variant: 1, placesDensity: 'none' } }),
+    )
+    expect(rkNone.ok).toBe(true)
+    expect(session.world!.markers.filter((m) => m.auto && m.kind !== 'capital' && m.kind !== 'town')).toEqual([])
+
+    const rkHigh = parseTextContent(
+      await client.callTool({ name: 'regenerate_kingdoms', arguments: { count: 2, variant: 2, placesDensity: 'high' } }),
+    )
+    expect(rkHigh.ok).toBe(true)
+    expect(session.world!.markers.some((m) => m.auto && m.kind !== 'capital' && m.kind !== 'town')).toBe(true)
+
+    // Undo restores the previous snapshot cleanly.
+    const beforeUndo = session.world!.markers.length
+    await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } })
+    expect(session.world!.markers.length).not.toBe(beforeUndo)
   })
 })

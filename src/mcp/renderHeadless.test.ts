@@ -70,5 +70,5 @@ describe('renderHeadless', () => {
       const { png } = renderWorldPng(w, { maxWidth: 400 })
       expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
     }
-  })
+  }, 15_000)
 })

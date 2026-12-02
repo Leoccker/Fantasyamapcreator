@@ -7,12 +7,13 @@ import { z } from 'zod'
 import { Biome, LAND_BIOMES, NO_BIOME } from '../core/biomes'
 import { commitSession, startSession, strokeTo, type Brush, type BrushTool } from '../core/brush'
 import { DEFAULTS, generate } from '../core/generate'
-import { MARKER_KINDS, type MarkerKind } from '../core/icons'
+import { MARKER_KINDS, PLACE_CATEGORIES, type MarkerKind, type PlaceCategory } from '../core/icons'
 import { addLabel, addMarker, addRiver, addRoute, addState, patchItem, removeItem, type Patch, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
 import type { LiveHighlight } from '../core/liveProtocol'
 import { RADIUS_MIN, radiusDefault, radiusMax, SIZES, sizeById } from '../core/mapSize'
 import { NAME_CULTURES } from '../core/names'
+import { generatePlaces } from '../core/places'
 import { findRiverPath, RIVER_WIDTHS, riverPolyline, type RiverWidth } from '../core/rivers'
 import { findRoutePath, generateAllRoutes, generateRoads, generateSeaRoutes, stitchRouteLegs } from '../core/routes'
 import { CORNERS, GRID_TYPES, patchSettings, SETTINGS_LIMITS } from '../core/settings'
@@ -21,6 +22,7 @@ import {
   LABEL_STYLES,
   LIMITS,
   parseWorld,
+  PLACE_DENSITIES,
   ROUTE_KIND_NAMES,
   ROUTE_KINDS,
   serializeWorld,
@@ -36,6 +38,7 @@ import { MapSession, resolveSafePath } from './session'
 import {
   BIOME_KEYS,
   compactWorldCounts,
+  countMarkersByCategory,
   findLocations,
   inspectWorld,
   LAND_BIOME_KEYS,
@@ -169,6 +172,10 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         continents: z.number().int().min(LIMITS.continents[0]).max(LIMITS.continents[1]).optional().describe('Quantidade de continentes (1..6).'),
         waterPct: z.number().int().min(LIMITS.waterPct[0]).max(LIMITS.waterPct[1]).optional().describe('Porcentagem aproximada de água (5..95; no modo inland vira lagos internos, padrão 15).'),
         kingdoms: z.number().int().min(LIMITS.kingdoms[0]).max(LIMITS.kingdoms[1]).optional().describe('Quantidade de reinos iniciais (0..12).'),
+        placesDensity: z
+          .enum(PLACE_DENSITIES)
+          .optional()
+          .describe('Densidade de lugares automáticos (povoados, fortificações, sagrado/magia, perigos): none, low, normal (padrão) ou high.'),
         biomes: z.array(z.string()).optional().describe(`Subconjunto de biomas de terra permitidos: ${LAND_BIOME_KEYS.join(', ')}.`),
         title: z.string().max(SETTINGS_LIMITS.title).optional().describe('Título opcional exibido na moldura do mapa.'),
       },
@@ -197,6 +204,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         biomes,
         template,
         climate: args.climate ?? DEFAULTS.climate,
+        placesDensity: args.placesDensity ?? DEFAULTS.placesDensity,
       })
       if (args.title) world = patchSettings(world, { title: args.title })
       session.setWorld(world, null, { reason: 'generate_world' })
@@ -439,16 +447,23 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
     'regenerate_kingdoms',
     {
       title: 'Regerar reinos',
-      description: 'Regera reinos, capitais e vilas automaticamente no terreno atual, preservando marcadores e rótulos criados manualmente.',
+      description: 'Regera reinos, capitais e lugares automáticos no terreno atual, preservando marcadores e rótulos criados manualmente.',
       inputSchema: {
         count: z.number().int().min(LIMITS.kingdoms[0]).max(LIMITS.kingdoms[1]).describe('Quantidade de reinos (0..12).'),
         variant: z.number().int().min(0).optional().describe('Número de variação para gerar outra distribuição mantendo o mesmo terreno.'),
+        placesDensity: z
+          .enum(PLACE_DENSITIES)
+          .optional()
+          .describe('Densidade de lugares automáticos após regerar reinos (padrão: herda do mapa).'),
       },
     },
-    async ({ count, variant }) => {
+    async ({ count, variant, placesDensity }) => {
       const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'regenerate_kingdoms' }
       const { world } = session.edit((w) => {
-        const next = generateKingdoms(w, count, variant ?? 0)
+        const v = variant ?? 0
+        let next = generateKingdoms(w, count, v)
+        const density = placesDensity ?? w.params.placesDensity ?? 'normal'
+        if (density !== 'none') next = generatePlaces(next, { density, variant: v })
         const caps: LiveHighlight[] = next.states
           .map((st) => {
             const cap = st.capital !== null ? next.markers.find((m) => m.id === st.capital) : undefined
@@ -459,6 +474,49 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         return next
       }, editMeta)
       return jsonResult({ ok: true, kingdoms: inspectWorld(world).kingdoms })
+    },
+  )
+
+  // 9b. regenerate_places
+  server.registerTool(
+    'regenerate_places',
+    {
+      title: 'Regerar lugares automáticos',
+      description:
+        'Regera marcadores automáticos (povoados, fortificações, locais sagrados/mágicos e perigos/masmorras) coerentes com o terreno, preservando relevo, reinos, capitais e marcadores criados manualmente.',
+      inputSchema: {
+        density: z
+          .enum(PLACE_DENSITIES)
+          .optional()
+          .describe('Densidade: none (remove lugares automáticos das categorias), low, normal ou high. Se omitido, usa a densidade do mapa.'),
+        categories: z
+          .array(z.enum(PLACE_CATEGORIES))
+          .min(1)
+          .optional()
+          .describe(`Categorias a regerar (${PLACE_CATEGORIES.join(', ')}). Se omitido, regera todas.`),
+        variant: z.number().int().min(0).optional().describe('Número de variação determinística (padrão 0).'),
+      },
+    },
+    async ({ density, categories, variant }) => {
+      const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'regenerate_places' }
+      let addedCount = 0
+      const { world, changed } = session.edit((w) => {
+        const prevIds = new Set(w.markers.map((m) => m.id))
+        const next = generatePlaces(w, { density, categories: categories as PlaceCategory[] | undefined, variant })
+        const added = next.markers.filter((m) => !prevIds.has(m.id))
+        addedCount = added.length
+        if (added.length) {
+          editMeta.highlights = added.slice(0, 12).map((m) => ({ kind: 'point', x: m.x, y: m.y, label: m.name }))
+        }
+        return next
+      }, editMeta)
+      return jsonResult({
+        ok: true,
+        changed,
+        totalMarkers: world.markers.length,
+        addedCount,
+        byCategory: countMarkersByCategory(world.markers),
+      })
     },
   )
 

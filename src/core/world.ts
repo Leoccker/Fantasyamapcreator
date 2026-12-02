@@ -28,6 +28,15 @@ export const CLIMATE_MODE_NAMES: Record<ClimateMode, string> = {
   temperate: 'Temperado',
 }
 
+export const PLACE_DENSITIES = ['none', 'low', 'normal', 'high'] as const
+export type PlaceDensity = (typeof PLACE_DENSITIES)[number]
+export const PLACE_DENSITY_NAMES: Record<PlaceDensity, string> = {
+  none: 'Nenhum',
+  low: 'Poucos',
+  normal: 'Normal',
+  high: 'Muitos',
+}
+
 /** Cells from source to mouth. The last cell is where it ends: ocean, lake, border (inland), or the river it joins. */
 export interface River {
   /** Série própria 1..1e9 (como State e CustomIcon), sem alterar World.nextId. */
@@ -60,6 +69,8 @@ export interface GenParams {
   template?: WorldTemplate
   /** Clima latitudinal; omitido quando 'northCold' (padrão). */
   climate?: ClimateMode
+  /** Densidade de lugares gerados automaticamente; omitido quando 'normal' (padrão). */
+  placesDensity?: PlaceDensity
 }
 
 /** Allowed [min, max] for GenParams; shared by the UI and import validation. */
@@ -68,7 +79,7 @@ export const LIMITS = {
   waterPct: [5, 95],
   cellCount: [1000, 40000],
   kingdoms: [0, 12],
-} as const satisfies Record<Exclude<keyof GenParams, 'biomes' | 'template' | 'climate'>, readonly [number, number]>
+} as const satisfies Record<Exclude<keyof GenParams, 'biomes' | 'template' | 'climate' | 'placesDensity'>, readonly [number, number]>
 
 /** A kingdom. Its cells are the ones whose World.stateId equals its id. */
 export interface State {
@@ -236,18 +247,15 @@ export function parseWorld(json: string): World {
   const width = range(o.width, 'width', 100, 8000)
   const height = range(o.height, 'height', 100, 8000)
   const p = obj(o.params, 'params')
-  let template: WorldTemplate | undefined
-  if (p.template !== undefined) {
-    if (typeof p.template !== 'string' || !WORLD_TEMPLATES.includes(p.template as WorldTemplate))
-      throw new WorldParseError(`params.template deve ser ${WORLD_TEMPLATES.join(', ')}.`)
-    if (p.template !== 'continents') template = p.template as WorldTemplate
+  const optEnum = <T extends string>(v: unknown, name: string, list: readonly T[], def: T): T | undefined => {
+    if (v === undefined) return undefined
+    if (typeof v !== 'string' || !list.includes(v as T)) throw new WorldParseError(`${name} deve ser ${list.join(', ')}.`)
+    return v === def ? undefined : (v as T)
   }
-  let climate: ClimateMode | undefined
-  if (p.climate !== undefined) {
-    if (typeof p.climate !== 'string' || !CLIMATE_MODES.includes(p.climate as ClimateMode))
-      throw new WorldParseError(`params.climate deve ser ${CLIMATE_MODES.join(', ')}.`)
-    if (p.climate !== 'northCold') climate = p.climate as ClimateMode
-  }
+  const template = optEnum(p.template, 'params.template', WORLD_TEMPLATES, 'continents')
+  const climate = optEnum(p.climate, 'params.climate', CLIMATE_MODES, 'northCold')
+  // v1-v3 files predate markers/places: keep 'none' so regenerating from params reproduces the empty map.
+  const placesDensity = version < 4 ? 'none' : optEnum(p.placesDensity, 'params.placesDensity', PLACE_DENSITIES, 'normal')
   const params: GenParams = {
     continents: int(p.continents, 'params.continents', ...LIMITS.continents),
     waterPct: int(p.waterPct, 'params.waterPct', ...LIMITS.waterPct),
@@ -257,6 +265,7 @@ export function parseWorld(json: string): World {
     biomes: version >= 7 ? parseBiomeSet(p.biomes) : [...CLASSIC_BIOMES],
     ...(template === undefined ? {} : { template }),
     ...(climate === undefined ? {} : { climate }),
+    ...(placesDensity === undefined ? {} : { placesDensity }),
   }
   const seaLevel = range(o.seaLevel, 'seaLevel', 0, 1)
 

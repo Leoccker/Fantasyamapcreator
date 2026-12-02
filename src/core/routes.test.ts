@@ -181,7 +181,8 @@ describe('estradas e rotas marítimas', () => {
     }
     expect(inland).toBeGreaterThanOrEqual(0)
     const coast = coastalCells(baseWorld)[0]
-    let w = baseWorld
+    // Remove portos automáticos pré-existentes para testar exatamente 1 porto costeiro + 1 isolado.
+    let w = { ...baseWorld, markers: baseWorld.markers.filter((m) => m.kind !== 'port') }
     ;[w] = addMarker(w, 'port', w.points[2 * inland], w.points[2 * inland + 1])
     ;[w] = addMarker(w, 'port', w.points[2 * coast], w.points[2 * coast + 1])
     // Só 1 porto tem acesso ao mar -> nenhuma rota marítima criada.

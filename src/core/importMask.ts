@@ -210,5 +210,13 @@ export function generateFromMask(input: Required<GenInput>, mask: LandMask): Wor
 
   const waterPct = clamp(Math.round((100 * sea) / n), ...LIMITS.waterPct)
   const terrain = { seed, width, height, seaLevel: IMPORT_SEA_LEVEL, points, elevation }
-  return worldFromTerrain(terrain, { continents, waterPct, cellCount, kingdoms, biomes })
+  const placesDensity = input.placesDensity
+  return worldFromTerrain(terrain, {
+    continents,
+    waterPct,
+    cellCount,
+    kingdoms,
+    biomes,
+    ...(placesDensity && placesDensity !== 'normal' ? { placesDensity } : {}),
+  })
 }

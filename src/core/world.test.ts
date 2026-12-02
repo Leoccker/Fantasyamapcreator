@@ -334,9 +334,20 @@ describe('formato v10 (tipos de mundo, climas e rios manuais)', () => {
     expect(loaded).toEqual(v9base)
   })
 
+  it('roundtrip preserva params.placesDensity e omite normal', () => {
+    const low = generate({ ...small, kingdoms: 2, placesDensity: 'low' })
+    expect(low.params.placesDensity).toBe('low')
+    expect(parseWorld(serializeWorld(low))).toEqual(low)
+
+    const norm = generate({ ...small, kingdoms: 2, placesDensity: 'normal' })
+    expect(norm.params.placesDensity).toBeUndefined()
+    expect(parseWorld(serializeWorld(norm))).toEqual(norm)
+  })
+
   const badV10: [string, (o: any) => void][] = [
     ['template desconhecido', (o) => (o.params.template = 'planeta')],
     ['climate desconhecido', (o) => (o.params.climate = 'vulcanico')],
+    ['placesDensity desconhecido', (o) => (o.params.placesDensity = 'extremo')],
     ['id de rio repetido', (o) => o.rivers.push({ ...o.rivers[o.rivers.length - 1] })],
     ['rio v10 sem id', (o) => delete o.rivers[o.rivers.length - 1].id],
     ['rio com auto: false', (o) => (o.rivers[o.rivers.length - 1].auto = false)],

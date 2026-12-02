@@ -1,5 +1,6 @@
 // Compact world summaries and semantic spatial queries so AIs can reason about geography without raw cell arrays.
 import { Biome, BIOME_NAMES, isPaintable, isWaterBiome, relAltitude, type LandBiome } from '../core/biomes'
+import { markerCategory, type IconGroupId, type MarkerKind } from '../core/icons'
 import { clamp } from '../core/math'
 import { getMesh, isLand } from '../core/mesh'
 import type { NameCulture } from '../core/names'
@@ -11,6 +12,7 @@ import {
   round,
   type ClimateMode,
   type LabelStyle,
+  type PlaceDensity,
   type RouteKind,
   type World,
   type WorldTemplate,
@@ -47,6 +49,7 @@ export interface WorldSummary {
     seed: string
     template: WorldTemplate
     climate: ClimateMode
+    placesDensity: PlaceDensity
     width: number
     height: number
     cellCount: number
@@ -98,6 +101,7 @@ export interface WorldSummary {
   }
   markers: {
     total: number
+    byCategory: Record<IconGroupId, number>
     truncated: boolean
     items: { id: number; kind: string; name: string; x: number; y: number; hasNotes: boolean }[]
   }
@@ -125,6 +129,18 @@ export interface WorldSummary {
 
 const MAX_LIST_ITEMS = 100
 const MAX_MAJOR_RIVERS = 15
+
+export function countMarkersByCategory(markers: readonly { kind: MarkerKind }[]): Record<IconGroupId, number> {
+  const counts: Record<IconGroupId, number> = {
+    settlements: 0,
+    fortifications: 0,
+    sacred: 0,
+    dangers: 0,
+    other: 0,
+  }
+  for (const m of markers) counts[markerCategory(m.kind)]++
+  return counts
+}
 
 export function inspectWorld(w: World): WorldSummary {
   const mesh = getMesh(w)
@@ -227,12 +243,14 @@ export function inspectWorld(w: World): WorldSummary {
     .slice(0, MAX_MAJOR_RIVERS)
 
   const autoRivers = w.rivers.filter((r) => r.auto).length
+  const markersByCategory = countMarkersByCategory(w.markers)
 
   return {
     meta: {
       seed: w.seed,
       template: w.params.template ?? 'continents',
       climate: w.params.climate ?? 'northCold',
+      placesDensity: w.params.placesDensity ?? 'normal',
       width: w.width,
       height: w.height,
       cellCount: n,
@@ -254,6 +272,7 @@ export function inspectWorld(w: World): WorldSummary {
     rivers: { total: w.rivers.length, manual: w.rivers.length - autoRivers, auto: autoRivers, major: majorRivers },
     markers: {
       total: w.markers.length,
+      byCategory: markersByCategory,
       truncated: w.markers.length > MAX_LIST_ITEMS,
       items: w.markers.slice(0, MAX_LIST_ITEMS).map((m) => ({
         id: m.id,

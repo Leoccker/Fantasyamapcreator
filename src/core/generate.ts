@@ -5,6 +5,7 @@ import { deriveFeatures } from './features'
 import { generateKingdoms } from './kingdoms'
 import { DEFAULT_SIZE } from './mapSize'
 import { smoothstep } from './math'
+import { generatePlaces } from './places'
 import { rngFor } from './rng'
 import { DEFAULT_SETTINGS } from './settings'
 import {
@@ -14,6 +15,7 @@ import {
   WORLD_VERSION,
   type ClimateMode,
   type GenParams,
+  type PlaceDensity,
   type World,
   type WorldTemplate,
 } from './world'
@@ -33,6 +35,8 @@ export interface GenInput {
   template?: WorldTemplate
   /** Padrão climático; ausente = 'northCold'. */
   climate?: ClimateMode
+  /** Densidade de lugares gerados automaticamente; ausente = 'normal'. */
+  placesDensity?: PlaceDensity
 }
 
 export const DEFAULTS: Required<GenInput> = {
@@ -46,10 +50,22 @@ export const DEFAULTS: Required<GenInput> = {
   biomes: [...LAND_BIOMES],
   template: 'continents',
   climate: 'northCold',
+  placesDensity: 'normal',
 }
 
 export function generate(input: GenInput): World {
-  const { seed, width: w, height: h, continents, waterPct, cellCount, kingdoms = 0, template = 'continents', climate = 'northCold' } = input
+  const {
+    seed,
+    width: w,
+    height: h,
+    continents,
+    waterPct,
+    cellCount,
+    kingdoms = 0,
+    template = 'continents',
+    climate = 'northCold',
+    placesDensity = 'normal',
+  } = input
   const biomes = biomeSet(input.biomes)
   const points = jitteredPoints(rngFor(seed, 'points'), w, h, cellCount)
   const elevation = elevationField(points, w, h, seed, continents, template)
@@ -73,13 +89,14 @@ export function generate(input: GenInput): World {
     biomes,
     ...(template === 'continents' ? {} : { template }),
     ...(climate === 'northCold' ? {} : { climate }),
+    ...(placesDensity === 'normal' ? {} : { placesDensity }),
   }
   return worldFromTerrain(terrain, params)
 }
 
 export type Terrain = Pick<World, 'seed' | 'width' | 'height' | 'seaLevel' | 'points' | 'elevation'>
 
-/** A fresh World on the given terrain: derived biomes and rivers, no places, and kingdoms if asked for. */
+/** A fresh World on the given terrain: derived biomes and rivers, kingdoms if asked for, and auto places. */
 export function worldFromTerrain(terrain: Terrain, params: GenParams): World {
   const n = terrain.points.length / 2
   const base: World = {
@@ -97,7 +114,10 @@ export function worldFromTerrain(terrain: Terrain, params: GenParams): World {
     icons: [],
     settings: DEFAULT_SETTINGS,
   }
-  return params.kingdoms > 0 ? generateKingdoms(base, params.kingdoms) : base
+  let world = params.kingdoms > 0 ? generateKingdoms(base, params.kingdoms) : base
+  const density = params.placesDensity ?? 'normal'
+  if (density !== 'none') world = generatePlaces(world, { density })
+  return world
 }
 
 /** Grid of about `count` points, each jittered inside its grid cell. Actual count is cols*rows. */
