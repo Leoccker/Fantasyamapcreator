@@ -33,6 +33,14 @@ export function riverMaxFlow(rivers: readonly River[]): number {
   return max
 }
 
+/** Classifica um rio pela vazão na foz relativa à maior vazão do mapa (alinhada a `WIDTH_FACTOR`). */
+export function riverWidthClass(r: Pick<River, 'flow'>, maxFlow: number): RiverWidth {
+  const ratio = (r.flow[r.flow.length - 1] ?? 0) / Math.max(1, maxFlow)
+  if (ratio >= 0.58) return 'wide'
+  if (ratio >= 0.28) return 'medium'
+  return 'narrow'
+}
+
 /** Largura visual de um segmento de rio (mesma fórmula em Canvas, SVG e detecção de pontes). */
 export const riverStrokeWidth = (flow: number, maxFlow: number): number => 0.6 + 2.4 * Math.sqrt(flow / maxFlow)
 

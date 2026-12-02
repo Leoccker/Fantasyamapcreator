@@ -12,7 +12,9 @@ import {
   mergeDerivedRivers,
   reconcileManualRivers,
   riverLengthUnits,
+  riverMaxFlow,
   riverPolyline,
+  riverWidthClass,
   snapRiverTarget,
   stitchRiverCells,
 } from './rivers'
@@ -233,6 +235,10 @@ describe('rios desenhados à mão', () => {
     const fWide = computeManualRiverFlow(base, cells, 'wide')
     expect(fNarrow[fNarrow.length - 1]).toBeLessThan(fMed[fMed.length - 1])
     expect(fMed[fMed.length - 1]).toBeLessThan(fWide[fWide.length - 1])
+    const maxFlow = Math.max(riverMaxFlow(base.rivers), fWide[fWide.length - 1])
+    expect(riverWidthClass({ flow: fNarrow }, maxFlow)).toBe('narrow')
+    expect(riverWidthClass({ flow: fMed }, maxFlow)).toBe('medium')
+    expect(riverWidthClass({ flow: fWide }, maxFlow)).toBe('wide')
 
     const [withRiver, sel] = addRiver(base, cells, { name: 'Rio X' })!
     expect(patchItem(withRiver, sel, { name: 'Rio X' })).toBe(withRiver)

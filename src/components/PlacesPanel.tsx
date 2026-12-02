@@ -3,9 +3,9 @@ import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/i
 import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
 import { getMesh } from '../core/mesh'
 import { CULTURE_NAMES, NAME_CULTURES, type NameCulture } from '../core/names'
-import { riverLengthUnits } from '../core/rivers'
+import { RIVER_WIDTH_NAMES, riverLengthUnits, riverMaxFlow, riverWidthClass, type RiverWidth } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
-import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
+import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type MarkerKind, type RouteKind, type World } from '../core/world'
 import { DraftInput } from './DraftInput'
 import { IconPicker } from './IconPicker'
 
@@ -19,6 +19,28 @@ interface Props {
   onRerollStateNames(stateId: number): void
 }
 
+type PlaceGroupId = 'states' | 'markers' | 'routes' | 'rivers' | 'labels'
+type MarkerFilterId = 'capital' | 'city' | 'town' | 'other'
+
+const MARKER_FILTER_OPTIONS: readonly { id: MarkerFilterId; label: string }[] = [
+  { id: 'capital', label: 'Capital' },
+  { id: 'city', label: 'Cidade' },
+  { id: 'town', label: 'Vila' },
+  { id: 'other', label: 'Outros' },
+]
+const ROUTE_FILTER_OPTIONS: readonly { id: RouteKind; label: string }[] = ROUTE_KINDS.map((id) => ({
+  id,
+  label: ROUTE_KIND_NAMES[id],
+}))
+const RIVER_FILTER_OPTIONS: readonly { id: RiverWidth; label: string }[] = [
+  { id: 'wide', label: 'Grandes' },
+  { id: 'medium', label: 'Médios' },
+  { id: 'narrow', label: 'Pequenos' },
+]
+
+const markerBucket = (kind: MarkerKind): MarkerFilterId =>
+  kind === 'capital' || kind === 'city' || kind === 'town' ? kind : 'other'
+
 /** Case- and accent-insensitive "contains". */
 const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 /** Editor input guards: ignore empty names/texts and non-numbers. */
@@ -27,6 +49,10 @@ const nonEmpty = (f: (v: string) => void) => (v: string) => v.trim() && f(v.trim
 /** "Lugares": kingdoms, markers and labels with search, plus an editor for the selected one. */
 export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onAddState, onRerollStateNames }: Props) {
   const [query, setQuery] = useState('')
+  const [closed, setClosed] = useState<Partial<Record<PlaceGroupId, boolean>>>({})
+  const [markerFilter, setMarkerFilter] = useState<Record<MarkerFilterId, boolean>>({ capital: true, city: true, town: true, other: true })
+  const [routeFilter, setRouteFilter] = useState<Record<RouteKind, boolean>>({ road: true, trail: true, sea: true })
+  const [riverFilter, setRiverFilter] = useState<Record<RiverWidth, boolean>>({ wide: true, medium: false, narrow: false })
   const searchRef = useRef<HTMLInputElement>(null)
   // Deleting unmounts the focused button: send focus somewhere stable so keyboard users keep their place.
   const deleteAndRefocus = (s: Sel) => {
@@ -36,10 +62,14 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
   const q = norm(query.trim())
   const match = (...texts: string[]) => !q || texts.some((t) => norm(t).includes(q))
   const states = world.states.filter((s) => match(s.name, CULTURE_NAMES[s.culture ?? 'classic']))
-  const markers = world.markers.filter((m) => match(m.name, m.notes, markerKindName(world, m)))
+  const markers = world.markers.filter((m) => (q || markerFilter[markerBucket(m.kind)]) && match(m.name, m.notes, markerKindName(world, m)))
   const labels = world.labels.filter((l) => match(l.text))
-  const routes = world.routes.filter((r) => match(r.name ?? '', ROUTE_KIND_NAMES[r.kind]))
-  const rivers = world.rivers.filter((r) => match(r.name ?? `Rio #${r.id}`, r.auto ? 'automático' : 'manual'))
+  const routes = world.routes.filter((r) => (q || routeFilter[r.kind]) && match(r.name ?? '', ROUTE_KIND_NAMES[r.kind]))
+  const maxRiverFlow = riverMaxFlow(world.rivers)
+  const rivers = world.rivers.filter((r) => {
+    const width = riverWidthClass(r, maxRiverFlow)
+    return (q || riverFilter[width]) && match(r.name ?? `Rio #${r.id}`, r.auto ? 'automático' : 'manual', RIVER_WIDTH_NAMES[width])
+  })
   const row = (sel: Sel, text: string, extra?: ReactNode) => (
     <li key={selKey(sel)}>
       <button type="button" className="place-row" aria-pressed={sameSel(selection, sel)} onClick={() => onSelect(sel, true)}>
@@ -48,34 +78,108 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
       </button>
     </li>
   )
+  const group = (id: PlaceGroupId, title: string, items: ReactNode[], action?: ReactNode) => {
+    const open = !closed[id]
+    return (
+      <div className="place-group">
+        <div className="place-head">
+          <h3>
+            <button
+              type="button"
+              className="place-toggle"
+              aria-expanded={open}
+              onClick={() => setClosed((c) => ({ ...c, [id]: open }))}
+            >
+              <span className="place-arrow" aria-hidden="true">
+                {open ? '▾' : '▸'}
+              </span>
+              {title}
+            </button>
+          </h3>
+          {action}
+        </div>
+        {open && items.length > 0 && <ul>{items}</ul>}
+      </div>
+    )
+  }
 
   return (
     <div className="places">
-      <input ref={searchRef} type="search" placeholder="Buscar…" aria-label="Buscar lugares" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input
+        ref={searchRef}
+        type="search"
+        placeholder="Buscar…"
+        aria-label="Buscar lugares"
+        value={query}
+        onChange={(e) => {
+          const v = e.target.value
+          if (!query.trim() && v.trim()) setClosed({})
+          setQuery(v)
+        }}
+      />
 
-      <div className="row">
-        <h3>Reinos</h3>
-        <button type="button" onClick={onAddState} title="Cria um reino vazio para pintar com o pincel de reino">
+      {group(
+        'states',
+        'Reinos',
+        states.map((s) => row({ type: 'state', id: s.id }, s.name, <span className="swatch" style={{ background: s.color }} aria-hidden="true" />)),
+        <button
+          type="button"
+          onClick={() => {
+            setClosed((c) => ({ ...c, states: false }))
+            onAddState()
+          }}
+          title="Cria um reino vazio para pintar com o pincel de reino"
+        >
           + Novo reino
-        </button>
-      </div>
-      <ul>{states.map((s) => row({ type: 'state', id: s.id }, s.name, <span className="swatch" style={{ background: s.color }} aria-hidden="true" />))}</ul>
-      <h3>Marcadores</h3>
-      <ul>{markers.map((m) => row({ type: 'marker', id: m.id }, m.name, <span className="kind">{markerKindName(world, m)}</span>))}</ul>
-      <h3>Rotas</h3>
-      <ul>
-        {routes.map((r) =>
-          row({ type: 'route', id: r.id }, r.name || `#${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>),
-        )}
-      </ul>
-      <h3>Rios</h3>
-      <ul>
-        {rivers.map((r) =>
-          row({ type: 'river', id: r.id }, r.name || `Rio #${r.id}`, <span className="kind">{r.auto ? 'Auto' : 'Manual'}</span>),
-        )}
-      </ul>
-      <h3>Rótulos</h3>
-      <ul>{labels.map((l) => row({ type: 'label', id: l.id }, l.text))}</ul>
+        </button>,
+      )}
+      {group(
+        'markers',
+        'Marcadores',
+        markers.map((m) => row({ type: 'marker', id: m.id }, m.name, <span className="kind">{markerKindName(world, m)}</span>)),
+        <FilterMenu
+          name="marcadores"
+          options={MARKER_FILTER_OPTIONS}
+          selected={markerFilter}
+          onToggle={(id, checked) => {
+            setMarkerFilter((s) => ({ ...s, [id]: checked }))
+            setClosed((c) => ({ ...c, markers: false }))
+          }}
+        />,
+      )}
+      {group(
+        'routes',
+        'Rotas',
+        routes.map((r) => row({ type: 'route', id: r.id }, r.name || `#${r.id}`, <span className="kind">{ROUTE_KIND_NAMES[r.kind]}</span>)),
+        <FilterMenu
+          name="rotas"
+          options={ROUTE_FILTER_OPTIONS}
+          selected={routeFilter}
+          onToggle={(id, checked) => {
+            setRouteFilter((s) => ({ ...s, [id]: checked }))
+            setClosed((c) => ({ ...c, routes: false }))
+          }}
+        />,
+      )}
+      {group(
+        'rivers',
+        'Rios',
+        rivers.map((r) => row({ type: 'river', id: r.id }, r.name || `Rio #${r.id}`, <span className="kind">{r.auto ? 'Auto' : 'Manual'}</span>)),
+        <FilterMenu
+          name="rios"
+          options={RIVER_FILTER_OPTIONS}
+          selected={riverFilter}
+          onToggle={(id, checked) => {
+            setRiverFilter((s) => ({ ...s, [id]: checked }))
+            setClosed((c) => ({ ...c, rivers: false }))
+          }}
+        />,
+      )}
+      {group(
+        'labels',
+        'Rótulos',
+        labels.map((l) => row({ type: 'label', id: l.id }, l.text)),
+      )}
       {!states.length && !markers.length && !routes.length && !rivers.length && !labels.length && <p className="hint">Nada encontrado.</p>}
 
       {selection && (
@@ -89,6 +193,43 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
         />
       )}
     </div>
+  )
+}
+
+function FilterMenu<K extends string>({
+  name,
+  options,
+  selected,
+  onToggle,
+}: {
+  name: string
+  options: readonly { id: K; label: string }[]
+  selected: Record<K, boolean>
+  onToggle(id: K, checked: boolean): void
+}) {
+  const active = options.filter((o) => selected[o.id])
+  const label =
+    active.length === options.length
+      ? 'Todos'
+      : active.length === 1
+        ? active[0].label
+        : active.length === 0
+          ? 'Nenhum'
+          : `Filtro (${active.length})`
+  return (
+    <details className="pop place-filter">
+      <summary aria-label={`Filtrar ${name} (${label})`} title={`Filtrar ${name}`}>
+        {label} ▾
+      </summary>
+      <div className="place-filter-menu" role="group" aria-label={`Filtrar ${name}`}>
+        {options.map((o) => (
+          <label key={o.id} className="check">
+            <input type="checkbox" checked={selected[o.id]} onChange={(e) => onToggle(o.id, e.target.checked)} />
+            {o.label}
+          </label>
+        ))}
+      </div>
+    </details>
   )
 }
 
