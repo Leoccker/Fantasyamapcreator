@@ -2,6 +2,7 @@
 // labels, scale bar, compass and frame. All in map units, so it scales with the map; vector, so it stays sharp
 // at any zoom; and changing a setting or toggling a layer never rebuilds the map.
 import { gridCellUnits, gridSegments } from '../core/grid'
+import { riverPolyline } from '../core/rivers'
 import { scaleBarSpec } from '../core/scale'
 import { COMPASS_LABEL, COMPASS_R, OVERLAY_MARGIN, SCALE_MAX_FRAC, STACK_GAP, type Corner } from '../core/settings'
 import type { World } from '../core/world'
@@ -22,6 +23,7 @@ const BACKDROP_ALPHA = 0.8 // paper behind the scale bar and compass, so they re
 const MOUNT_TINT = 'rgba(110, 70, 30, 0.10)' // frame margin, a touch darker than the map, like a mount
 
 export function drawAnnotations(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+  if (o.layers.rivers && o.selection?.type === 'river') drawSelectedRiver(ctx, w, o.selection.id)
   drawRoutes(ctx, w, o.layers, o.selection)
   if (o.layers.grid) drawGrid(ctx, w)
   drawPlaces(ctx, w, o)
@@ -183,6 +185,53 @@ function drawFrame(ctx: CanvasRenderingContext2D, w: World, p: number, textReady
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     haloText(ctx, title, W / 2, -p * 0.4, p * 0.08)
+  }
+  ctx.restore()
+}
+
+/** Destaque visual do rio selecionado (fora do cache pesado; 100% compatível com SvgContext). */
+function drawSelectedRiver(ctx: CanvasRenderingContext2D, w: World, id: number) {
+  const r = w.rivers.find((x) => x.id === id)
+  if (!r) return
+  const flat = riverPolyline(w, r)
+  const n = flat.length / 2
+  if (n < 2) return
+  const px = 1 / ctx.getTransform().a
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, w.width, w.height)
+  ctx.clip()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.setLineDash([])
+  ctx.strokeStyle = '#9c2f1f'
+  ctx.globalAlpha = 0.48
+  ctx.lineWidth = 3 + 3.5 * px
+  ctx.beginPath()
+  ctx.moveTo(flat[0], flat[1])
+  for (let k = 1; k < n; k++) {
+    const cx = flat[2 * (k - 1)]
+    const cy = flat[2 * (k - 1) + 1]
+    const bx = k === n - 1 ? flat[2 * k] : (cx + flat[2 * k]) / 2
+    const by = k === n - 1 ? flat[2 * k + 1] : (cy + flat[2 * k + 1]) / 2
+    ctx.quadraticCurveTo(cx, cy, bx, by)
+  }
+  ctx.stroke()
+
+  // Círculos na nascente e na foz.
+  ctx.globalAlpha = 1
+  ctx.fillStyle = PAPER
+  ctx.strokeStyle = '#9c2f1f'
+  ctx.lineWidth = 1.8 * px
+  for (const [ex, ey] of [
+    [flat[0], flat[1]],
+    [flat[flat.length - 2], flat[flat.length - 1]],
+  ]) {
+    ctx.beginPath()
+    ctx.arc(ex, ey, 3.5 * px, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
   }
   ctx.restore()
 }

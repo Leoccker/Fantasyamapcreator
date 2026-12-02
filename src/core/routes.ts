@@ -4,7 +4,13 @@ import { relAltitude } from './biomes'
 import { MinHeap } from './heap'
 import { clamp } from './math'
 import { getMesh, isLand, type Mesh } from './mesh'
+import { cellDist, distToSegmentSq, pointToPolylineDistSq, polylineLength, polylineMidpoint } from './polyline'
+import { riverMaxFlow, riverPolyline, riverStrokeWidth } from './rivers'
 import { POINT_DECIMALS, round, type Marker, type Route, type RouteKind, type World } from './world'
+
+export { distToSegmentSq, pointToPolylineDistSq }
+export const routeLengthUnits = polylineLength
+export const routeMidpoint = polylineMidpoint
 
 const MOUNTAIN_COST = 12 // montanhas custam caro para estradas contornarem por vales e passos
 const SHORE_COST = 1.15 // leve folga da costa para rotas marítimas não rasparem o litoral
@@ -23,7 +29,6 @@ export interface RiverCrossing {
 }
 
 const edgeKey = (a: number, b: number, n: number) => (a < b ? a * n + b : b * n + a)
-const cellDist = (pts: Float32Array, a: number, b: number) => Math.hypot(pts[2 * a] - pts[2 * b], pts[2 * a + 1] - pts[2 * b + 1])
 
 /** Junta trechos consecutivos [x0, y0, ...] removendo o vértice duplicado na emenda. */
 export function stitchRouteLegs(legs: readonly (readonly number[])[]): number[] {
@@ -67,56 +72,6 @@ function getComponents(w: World): Int32Array {
   }
   compMemo.set(w.biome, { points: w.points, comp })
   return comp
-}
-
-/** Distância ao quadrado de um ponto (px, py) até o segmento (ax, ay)-(bx, by). */
-export function distToSegmentSq(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax
-  const dy = by - ay
-  const lenSq = dx * dx + dy * dy
-  if (lenSq < 1e-9) return (px - ax) ** 2 + (py - ay) ** 2
-  const t = clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1)
-  const cx = ax + t * dx
-  const cy = ay + t * dy
-  return (px - cx) ** 2 + (py - cy) ** 2
-}
-
-/** Menor distância ao quadrado de (x, y) até uma polilinha flat [x0, y0, ...]. */
-export function pointToPolylineDistSq(pts: readonly number[], x: number, y: number): number {
-  let best = Infinity
-  for (let i = 0; i + 3 < pts.length; i += 2) {
-    const d = distToSegmentSq(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3])
-    if (d < best) best = d
-  }
-  return best
-}
-
-/** Comprimento total em unidades do mapa de uma polilinha flat [x0, y0, ...]. */
-export function routeLengthUnits(pts: readonly number[]): number {
-  let total = 0
-  for (let i = 0; i + 3 < pts.length; i += 2) {
-    total += Math.hypot(pts[i + 2] - pts[i], pts[i + 3] - pts[i + 1])
-  }
-  return total
-}
-
-/** Ponto na metade do comprimento da rota (usado para centralizar a câmera). */
-export function routeMidpoint(pts: readonly number[]): { x: number; y: number } | null {
-  if (pts.length < 2) return null
-  if (pts.length < 4) return { x: pts[0], y: pts[1] }
-  const half = routeLengthUnits(pts) / 2
-  if (half <= 0) return { x: pts[0], y: pts[1] }
-  let acc = 0
-  for (let i = 0; i + 3 < pts.length; i += 2) {
-    const [ax, ay, bx, by] = [pts[i], pts[i + 1], pts[i + 2], pts[i + 3]]
-    const seg = Math.hypot(bx - ax, by - ay)
-    if (acc + seg >= half && seg > 0) {
-      const t = (half - acc) / seg
-      return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t }
-    }
-    acc += seg
-  }
-  return { x: pts[pts.length - 2], y: pts[pts.length - 1] }
 }
 
 /** Célula navegável mais próxima de (x, y): terra exige célula de terra; mar aceita porto costeiro (até 2 anéis). */
@@ -598,19 +553,19 @@ const riverSegsMemo = new WeakMap<World['rivers'], { points: Float32Array; segs:
 function getRiverSegments(w: World): RiverSeg[] {
   const cached = riverSegsMemo.get(w.rivers)
   if (cached && cached.points === w.points) return cached.segs
-  const maxFlow = Math.max(1, ...w.rivers.map((r) => r.flow[r.flow.length - 1] ?? 1))
+  const mesh = getMesh(w)
+  const maxFlow = riverMaxFlow(w.rivers)
   const segs: RiverSeg[] = []
   for (const r of w.rivers) {
-    const n = r.cells.length
+    const pts = riverPolyline(w, r, mesh)
+    const n = pts.length / 2
     if (n < 2) continue
-    const coords: [number, number][] = r.cells.map((c) => [w.points[2 * c], w.points[2 * c + 1]])
-    const end = r.cells[n - 1]
-    if (!isLand(w, end)) {
-      coords[n - 1] = [(coords[n - 2][0] + coords[n - 1][0]) / 2, (coords[n - 2][1] + coords[n - 1][1]) / 2]
-    }
     for (let k = 1; k < n; k++) {
-      const [ax, ay] = coords[k - 1]
-      const [bx, by] = coords[k]
+      const ax = pts[2 * (k - 1)]
+      const ay = pts[2 * (k - 1) + 1]
+      const bx = pts[2 * k]
+      const by = pts[2 * k + 1]
+      const flow = r.flow[Math.min(k, r.flow.length - 1)] ?? 0
       segs.push({
         ax,
         ay,
@@ -620,7 +575,7 @@ function getRiverSegments(w: World): RiverSeg[] {
         minY: Math.min(ay, by),
         maxX: Math.max(ax, bx),
         maxY: Math.max(ay, by),
-        width: 0.6 + 2.4 * Math.sqrt((r.flow[k] ?? 0) / maxFlow),
+        width: riverStrokeWidth(flow, maxFlow),
       })
     }
   }

@@ -12,6 +12,8 @@ export interface Mesh {
   nIdx: Int32Array
   /** Flat x,y ring per cell (not closed), clipped to the map box. null if degenerate. */
   polys: (Float32Array | null)[]
+  /** 1 se a célula pertence ao fecho convexo (borda do mapa), 0 caso contrário. */
+  isHull: Uint8Array
 }
 
 export function buildMesh(points: Float32Array, w: number, h: number): Mesh {
@@ -28,7 +30,23 @@ export function buildMesh(points: Float32Array, w: number, h: number): Mesh {
     const ring = voronoi.cellPolygon(i)
     polys[i] = ring ? Float32Array.from(ring.slice(0, -1).flat()) : null
   }
-  return { n, delaunay, voronoi, nOff, nIdx: Int32Array.from(idx), polys }
+  const isHull = new Uint8Array(n)
+  for (const i of delaunay.hull) isHull[i] = 1
+  const eps = 0.05
+  for (let i = 0; i < n; i++) {
+    if (isHull[i]) continue
+    const poly = polys[i]
+    if (!poly) continue
+    for (let k = 0; k < poly.length; k += 2) {
+      const px = poly[k]
+      const py = poly[k + 1]
+      if (px <= eps || px >= w - eps || py <= eps || py >= h - eps) {
+        isHull[i] = 1
+        break
+      }
+    }
+  }
+  return { n, delaunay, voronoi, nOff, nIdx: Int32Array.from(idx), polys, isHull }
 }
 
 // Keyed on the points array: edits that only change `elevation` keep the mesh valid.

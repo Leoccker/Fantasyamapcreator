@@ -4,6 +4,7 @@ import type { Brush } from '../core/brush'
 import { ICON_LIMITS, type CustomIcon } from '../core/icons'
 import { RADIUS_MIN } from '../core/mapSize'
 import { formatDistanceKm, formatGridCells, formatTravelDays, TRAVEL_SPEEDS_KM_PER_DAY, type MeasureResult } from '../core/measure'
+import { RIVER_WIDTH_NAMES, RIVER_WIDTHS, type RiverWidth } from '../core/rivers'
 import { ROUTE_KIND_NAMES, ROUTE_KINDS, type RouteKind, type State } from '../core/world'
 import { IconPicker } from './IconPicker'
 import { toolDef, TOOLS, type Tool } from './tools'
@@ -25,6 +26,9 @@ interface Props {
   routePointCount: number
   onFinishRoute(): void
   onCancelRoute(): void
+  riverPointCount: number
+  onFinishRiver(): void
+  onCancelRiver(): void
 }
 
 export function ToolPanel({
@@ -43,11 +47,15 @@ export function ToolPanel({
   routePointCount,
   onFinishRoute,
   onCancelRoute,
+  riverPointCount,
+  onFinishRiver,
+  onCancelRiver,
 }: Props) {
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
   const routeKindRef = useRef<HTMLSelectElement>(null)
+  const riverModeRef = useRef<HTMLSelectElement>(null)
   const full = icons.length >= ICON_LIMITS.count
   const uploaded = icons.find((i) => i.id === brush.icon)
   return (
@@ -174,6 +182,65 @@ export function ToolPanel({
           <p className="hint">
             Clique em pontos do mapa para traçar pelo menor custo (encaixa em marcadores). Enter ou duplo clique conclui; Backspace desfaz o último ponto; Esc ou botão direito cancela.
           </p>
+        </>
+      )}
+      {controls.includes('river') && (
+        <>
+          <label>
+            Modo
+            <select
+              ref={riverModeRef}
+              value={brush.riverMode ?? 'draw'}
+              onChange={(e) => onBrush({ ...brush, riverMode: e.target.value as 'draw' | 'erase' })}
+            >
+              <option value="draw">Desenhar rio</option>
+              <option value="erase">Apagar rio</option>
+            </select>
+          </label>
+          {(brush.riverMode ?? 'draw') === 'draw' ? (
+            <>
+              <label>
+                Largura
+                <select
+                  value={brush.riverWidth ?? 'medium'}
+                  onChange={(e) => onBrush({ ...brush, riverWidth: e.target.value as RiverWidth })}
+                >
+                  {RIVER_WIDTHS.map((w) => (
+                    <option key={w} value={w}>
+                      {RIVER_WIDTH_NAMES[w]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {riverPointCount > 0 && (
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFinishRiver()
+                      riverModeRef.current?.focus()
+                    }}
+                  >
+                    Concluir rio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCancelRiver()
+                      riverModeRef.current?.focus()
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
+              <p className="hint">
+                Clique na nascente (em terra) e depois nos pontos até a foz (água, outro rio ou borda). Enter ou duplo clique conclui escoando até a foz; Backspace desfaz; Esc ou botão direito cancela.
+              </p>
+            </>
+          ) : (
+            <p className="hint">Clique em qualquer rio (manual ou gerado) para apagá-lo. Ctrl+Z desfaz.</p>
+          )}
         </>
       )}
       {controls.includes('marker') && (

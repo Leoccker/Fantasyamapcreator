@@ -8,14 +8,27 @@ import { Biome, LAND_BIOMES, NO_BIOME } from '../core/biomes'
 import { commitSession, startSession, strokeTo, type Brush, type BrushTool } from '../core/brush'
 import { DEFAULTS, generate } from '../core/generate'
 import { MARKER_KINDS, type MarkerKind } from '../core/icons'
-import { addLabel, addMarker, addRoute, addState, patchItem, removeItem, type Patch, type Sel } from '../core/items'
+import { addLabel, addMarker, addRiver, addRoute, addState, patchItem, removeItem, type Patch, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
 import type { LiveHighlight } from '../core/liveProtocol'
 import { RADIUS_MIN, radiusDefault, radiusMax, SIZES, sizeById } from '../core/mapSize'
 import { NAME_CULTURES } from '../core/names'
+import { findRiverPath, RIVER_WIDTHS, riverPolyline, type RiverWidth } from '../core/rivers'
 import { findRoutePath, generateAllRoutes, generateRoads, generateSeaRoutes, stitchRouteLegs } from '../core/routes'
 import { CORNERS, GRID_TYPES, patchSettings, SETTINGS_LIMITS } from '../core/settings'
-import { LABEL_STYLES, LIMITS, parseWorld, ROUTE_KIND_NAMES, ROUTE_KINDS, serializeWorld, TEXT_LIMITS, type RouteKind, type World } from '../core/world'
+import {
+  CLIMATE_MODES,
+  LABEL_STYLES,
+  LIMITS,
+  parseWorld,
+  ROUTE_KIND_NAMES,
+  ROUTE_KINDS,
+  serializeWorld,
+  TEXT_LIMITS,
+  WORLD_TEMPLATES,
+  type RouteKind,
+  type World,
+} from '../core/world'
 import { DEFAULT_LAYERS, LAYERS, type LayerId, type Layers } from '../render/draw'
 import { LiveBridge } from './liveBridge'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
@@ -29,6 +42,7 @@ import {
   parseBiome,
   parseLandBiome,
   samplePoint,
+  summarizeRivers,
   summarizeRoutes,
   type Quadrant,
   type TerrainFilter,
@@ -144,8 +158,16 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
       inputSchema: {
         seed: z.string().min(1).max(120).optional().describe('Seed determinística do mapa (ex.: "arquipelago-norte").'),
         size: z.enum(SIZE_IDS).optional().describe('Preset de tamanho: small (1000x625), medium (1600x1000), large (2400x1500), huge (3200x2000).'),
+        template: z
+          .enum(WORLD_TEMPLATES)
+          .optional()
+          .describe('Tipo de mundo: continents (padrão), archipelago (várias ilhas pequenas), pangea (supercontinente), inland (mapa regional sem mar nas bordas) ou coast (terra no sul e mar ao norte).'),
+        climate: z
+          .enum(CLIMATE_MODES)
+          .optional()
+          .describe('Padrão climático: northCold (frio ao norte, padrão), southCold (frio ao sul), equatorial (quente no centro, frio nos polos) ou temperate (temperado, apenas altitude e ruído).'),
         continents: z.number().int().min(LIMITS.continents[0]).max(LIMITS.continents[1]).optional().describe('Quantidade de continentes (1..6).'),
-        waterPct: z.number().min(LIMITS.waterPct[0]).max(LIMITS.waterPct[1]).optional().describe('Porcentagem aproximada de água (5..95).'),
+        waterPct: z.number().int().min(LIMITS.waterPct[0]).max(LIMITS.waterPct[1]).optional().describe('Porcentagem aproximada de água (5..95; no modo inland vira lagos internos, padrão 15).'),
         kingdoms: z.number().int().min(LIMITS.kingdoms[0]).max(LIMITS.kingdoms[1]).optional().describe('Quantidade de reinos iniciais (0..12).'),
         biomes: z.array(z.string()).optional().describe(`Subconjunto de biomas de terra permitidos: ${LAND_BIOME_KEYS.join(', ')}.`),
         title: z.string().max(SETTINGS_LIMITS.title).optional().describe('Título opcional exibido na moldura do mapa.'),
@@ -162,15 +184,19 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
         })
       }
       const seed = args.seed ?? `map-${Math.random().toString(36).slice(2, 10)}`
+      const template = args.template ?? DEFAULTS.template
+      const defaultWater = template === 'inland' ? 15 : DEFAULTS.waterPct
       let world = generate({
         seed,
         width: preset.width,
         height: preset.height,
         cellCount: preset.cells,
         continents: args.continents ?? DEFAULTS.continents,
-        waterPct: args.waterPct ?? DEFAULTS.waterPct,
+        waterPct: args.waterPct ?? defaultWater,
         kingdoms: args.kingdoms ?? DEFAULTS.kingdoms,
         biomes,
+        template,
+        climate: args.climate ?? DEFAULTS.climate,
       })
       if (args.title) world = patchSettings(world, { title: args.title })
       session.setWorld(world, null, { reason: 'generate_world' })
@@ -744,6 +770,93 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
 
       const route = world.routes.find((r) => r.id === createdId) ?? null
       return jsonResult({ ok: true, changed, id: createdId, route, totalRoutes: world.routes.length })
+    },
+  )
+
+  // 14. manage_rivers
+  server.registerTool(
+    'manage_rivers',
+    {
+      title: 'Gerenciar rios',
+      description:
+        'Adiciona um rio desenhado à mão (que sobrevive a edições de relevo) traçando pelo menor custo de escoamento (`add`), renomeia um rio (`update`), remove um rio manual ou gerado (`remove`), ou lista todos os rios do mapa (`list`).',
+      inputSchema: {
+        action: z.enum(['list', 'add', 'update', 'remove']).describe('Ação a executar.'),
+        id: z.number().int().min(1).optional().describe('ID do rio (obrigatório em action="update" ou "remove").'),
+        name: z.string().max(TEXT_LIMITS.name).optional().describe('Nome opcional do rio.'),
+        points: z
+          .array(z.object({ x: z.number(), y: z.number() }))
+          .min(1)
+          .max(TEXT_LIMITS.riverWaypoints)
+          .optional()
+          .describe('Sequência de pontos (x, y) da nascente até a foz (em action="add").'),
+        autoDrain: z
+          .boolean()
+          .optional()
+          .describe('Se true (padrão), escoa automaticamente do último ponto até água, outro rio ou borda (em inland).'),
+        width: z
+          .enum(RIVER_WIDTHS)
+          .optional()
+          .describe('Largura visual do rio manual (em action="add"): narrow (riacho), medium (rio, padrão) ou wide (grande rio).'),
+      },
+    },
+    async (args) => {
+      if (args.action === 'list') {
+        const w = session.requireWorld()
+        return jsonResult({ ok: true, ...summarizeRivers(w) })
+      }
+      if (args.action === 'remove') {
+        if (!args.id) throw new Error('Informe `id` quando action="remove".')
+        const { world, changed } = session.edit(
+          (w) => {
+            if (!w.rivers.some((r) => r.id === args.id)) throw new Error(`Rio id=${args.id} não encontrado.`)
+            return removeItem(w, { type: 'river', id: args.id! })
+          },
+          { reason: 'manage_rivers' },
+        )
+        return jsonResult({ ok: true, changed, id: args.id, totalRivers: world.rivers.length })
+      }
+      if (args.action === 'update') {
+        if (!args.id) throw new Error('Informe `id` quando action="update".')
+        if (args.name === undefined) throw new Error('Informe `name` quando action="update" (use "" para limpar o nome).')
+        const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_rivers' }
+        const { world, changed } = session.edit((w) => {
+          const old = w.rivers.find((r) => r.id === args.id)
+          if (!old) throw new Error(`Rio id=${args.id} não encontrado.`)
+          const next = patchItem(w, { type: 'river', id: args.id! }, { name: args.name })
+          const updated = next.rivers.find((r) => r.id === args.id)!
+          editMeta.highlights = [{ kind: 'stroke', points: flatToObjects(riverPolyline(next, updated)), radius: 6, label: updated.name ?? `Rio #${updated.id}` }]
+          return next
+        }, editMeta)
+        const river = world.rivers.find((r) => r.id === args.id)!
+        return jsonResult({ ok: true, changed, id: args.id, river: { id: river.id, name: river.name ?? null, auto: Boolean(river.auto), cells: river.cells.length } })
+      }
+
+      // action === 'add'
+      if (!args.points?.length) throw new Error('Informe `points` com ao menos 1 ponto (nascente em terra) para action="add".')
+      let createdId = 0
+      const editMeta: { reason: string; highlights?: LiveHighlight[] } = { reason: 'manage_rivers' }
+      const { world, changed } = session.edit((w) => {
+        const autoDrain = args.autoDrain ?? true
+        const cells = findRiverPath(w, args.points!, autoDrain)
+        if (!cells) throw new Error('Não foi possível traçar o rio (a nascente deve estar em terra e o percurso precisa ser alcançável).')
+        const waypoints = args.points!.length >= 2 ? args.points!.flatMap((p) => [p.x, p.y]) : undefined
+        const added = addRiver(w, cells, { name: args.name, width: (args.width ?? 'medium') as RiverWidth, waypoints })
+        if (!added) throw new Error('Não foi possível criar o rio (pontos insuficientes ou limite atingido).')
+        const [next, sel] = added
+        createdId = sel.id
+        const river = next.rivers.find((r) => r.id === createdId)!
+        editMeta.highlights = [{ kind: 'stroke', points: flatToObjects(riverPolyline(next, river)), radius: 6, label: river.name ?? `Rio #${river.id}` }]
+        return next
+      }, editMeta)
+      const river = world.rivers.find((r) => r.id === createdId)!
+      return jsonResult({
+        ok: true,
+        changed,
+        id: createdId,
+        river: { id: river.id, name: river.name ?? null, auto: Boolean(river.auto), cells: river.cells.length },
+        totalRivers: world.rivers.length,
+      })
     },
   )
 

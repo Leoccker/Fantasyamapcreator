@@ -13,6 +13,7 @@ export interface GestureEnv {
   renderer(): Renderer | null
   /** Records an edit (one undo step) with a status message. */
   commit(w: World, msg?: string): void
+  selection(): Sel | null
   select(s: Sel | null): void
   /** Map units per CSS pixel at the current zoom, for hit areas that feel the same at any zoom. */
   worldPerPx(): number

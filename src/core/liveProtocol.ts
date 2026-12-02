@@ -56,7 +56,12 @@ function riversEqual(a: River[], b: River[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
-    if (!numArrayEqual(a[i].cells, b[i].cells) || !numArrayEqual(a[i].flow, b[i].flow)) return false
+    const x = a[i]
+    const y = b[i]
+    if (x.id !== y.id || x.name !== y.name || x.auto !== y.auto) return false
+    if (!numArrayEqual(x.cells, y.cells) || !numArrayEqual(x.flow, y.flow)) return false
+    if ((x.waypoints === undefined) !== (y.waypoints === undefined)) return false
+    if (x.waypoints && y.waypoints && !numArrayEqual(x.waypoints, y.waypoints)) return false
   }
   return true
 }
@@ -67,7 +72,7 @@ function statesEqual(a: State[], b: State[]): boolean {
   for (let i = 0; i < a.length; i++) {
     const x = a[i]
     const y = b[i]
-    if (x.id !== y.id || x.name !== y.name || x.color !== y.color || x.capital !== y.capital || x.auto !== y.auto) return false
+    if (x.id !== y.id || x.name !== y.name || x.color !== y.color || x.capital !== y.capital || x.culture !== y.culture || x.auto !== y.auto) return false
   }
   return true
 }
@@ -137,6 +142,7 @@ const REASON_LABELS: Record<string, string> = {
   manage_labels: 'IA atualizou rótulos.',
   manage_kingdoms: 'IA atualizou reinos.',
   manage_routes: 'IA atualizou estradas e rotas.',
+  manage_rivers: 'IA atualizou os rios.',
   update_settings: 'IA alterou configurações do mapa.',
   undo: 'IA desfez a última alteração.',
   redo: 'IA refez a alteração.',

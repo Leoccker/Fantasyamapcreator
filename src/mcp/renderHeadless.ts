@@ -3,13 +3,13 @@
 // scale bar, compass, frame) via SvgContext, plus vector polygon fills for sea, land, biomes and kingdom tints.
 import { Resvg } from '@resvg/resvg-js'
 import type { LandBiome } from '../core/biomes'
-import { coastEdges, getMesh, isLand } from '../core/mesh'
+import { getMesh, isLand } from '../core/mesh'
 import type { World } from '../core/world'
-import { chainEdges, smooth } from '../render/coast'
+import { buildLandGeometry, polylinesToPathData } from '../render/coast'
 import { drawAnnotations } from '../render/decor'
 import { DEFAULT_LAYERS, drawLineWork, type Layers } from '../render/draw'
 import { BIOME_COLORS, PAPER } from '../render/palette'
-import { fmt, PathData } from '../render/path'
+import { fmt } from '../render/path'
 import { asCanvas, esc, SvgContext } from '../render/svgContext'
 import { framePad } from '../render/view'
 
@@ -19,17 +19,11 @@ export interface RenderOptions {
   maxWidth?: number
 }
 
-function buildLandPathData(w: World): string {
-  const mesh = getMesh(w)
-  const coast = chainEdges(coastEdges(w, mesh)).map((l) => smooth(l))
-  const d = new PathData()
-  for (const { pts, closed } of coast) {
-    if (pts.length < 2) continue
-    d.moveTo(pts[0], pts[1])
-    for (let k = 2; k < pts.length; k += 2) d.lineTo(pts[k], pts[k + 1])
-    if (closed) d.closePath()
-  }
-  return d.d
+function buildCoastAndLandData(w: World): { coastD: string; landD: string } {
+  const { coast, landFill } = buildLandGeometry(w)
+  const coastD = polylinesToPathData(coast)
+  const landD = landFill === coast ? coastD : polylinesToPathData(landFill)
+  return { coastD, landD }
 }
 
 function groupCellPolygons(w: World, colorOf: (cell: number) => string | undefined): Map<string, string> {
@@ -60,7 +54,7 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const H = w.height + 2 * pad
   const scale = opts.maxWidth ? Math.max(0.25, Math.min(4, opts.maxWidth / W)) : 1
 
-  const landD = buildLandPathData(w)
+  const { coastD, landD } = buildCoastAndLandData(w)
   const waterD = `M0 0h${fmt(w.width)}v${fmt(w.height)}h${fmt(-w.width)}Z${landD}`
 
   const baseParts: string[] = []
@@ -70,11 +64,11 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   baseParts.push(`<path d="${waterD}" fill-rule="evenodd" fill="rgb(96,122,128)" fill-opacity="0.22"/>`)
 
   // Subtle sea contour ripples around coasts when hatching is enabled.
-  if (layers.hatching && landD) {
+  if (layers.hatching && coastD) {
     baseParts.push(`<g mask="url(#mcpSeaMask)" fill="none" stroke="rgb(59,42,26)" stroke-linejoin="round" stroke-linecap="round">`)
-    baseParts.push(`<path d="${landD}" stroke-width="18" stroke-opacity="0.06"/>`)
-    baseParts.push(`<path d="${landD}" stroke-width="10" stroke-opacity="0.10"/>`)
-    baseParts.push(`<path d="${landD}" stroke-width="4" stroke-opacity="0.16"/>`)
+    baseParts.push(`<path d="${coastD}" stroke-width="18" stroke-opacity="0.06"/>`)
+    baseParts.push(`<path d="${coastD}" stroke-width="10" stroke-opacity="0.10"/>`)
+    baseParts.push(`<path d="${coastD}" stroke-width="4" stroke-opacity="0.16"/>`)
     baseParts.push(`</g>`)
   }
 
@@ -108,7 +102,7 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const defs = [
     `<clipPath id="mcpMapClip"><rect x="0" y="0" width="${fmt(w.width)}" height="${fmt(w.height)}"/></clipPath>`,
     landD ? `<clipPath id="mcpLandClip"><path d="${landD}" clip-rule="evenodd"/></clipPath>` : '',
-    layers.hatching && landD
+    layers.hatching && coastD
       ? `<mask id="mcpSeaMask"><rect x="0" y="0" width="${fmt(w.width)}" height="${fmt(w.height)}" fill="white"/><path d="${landD}" fill-rule="evenodd" fill="black"/></mask>`
       : '',
     svg.defsXml(),

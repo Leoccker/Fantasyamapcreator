@@ -3,9 +3,18 @@ import { Biome, BIOME_NAMES, isPaintable, isWaterBiome, relAltitude, type LandBi
 import { clamp } from '../core/math'
 import { getMesh, isLand } from '../core/mesh'
 import type { NameCulture } from '../core/names'
+import { riverLengthUnits } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
 import { inBox, overlayBoxes, type Corner, type OverlayBox } from '../core/settings'
-import { POINT_DECIMALS, round, type LabelStyle, type RouteKind, type World } from '../core/world'
+import {
+  POINT_DECIMALS,
+  round,
+  type ClimateMode,
+  type LabelStyle,
+  type RouteKind,
+  type World,
+  type WorldTemplate,
+} from '../core/world'
 
 export type BiomeKey = keyof typeof Biome
 
@@ -36,6 +45,8 @@ export function parseLandBiome(input: string): LandBiome | null {
 export interface WorldSummary {
   meta: {
     seed: string
+    template: WorldTemplate
+    climate: ClimateMode
     width: number
     height: number
     cellCount: number
@@ -71,7 +82,19 @@ export interface WorldSummary {
   }[]
   rivers: {
     total: number
-    major: { index: number; cells: number; maxFlow: number; source: { x: number; y: number }; mouth: { x: number; y: number } }[]
+    manual: number
+    auto: number
+    major: {
+      id: number
+      index: number
+      name: string | null
+      auto: boolean
+      cells: number
+      maxFlow: number
+      lengthKm: number
+      source: { x: number; y: number }
+      mouth: { x: number; y: number }
+    }[]
   }
   markers: {
     total: number
@@ -199,24 +222,17 @@ export function inspectWorld(w: World): WorldSummary {
   })
 
   const majorRivers = w.rivers
-    .map((r, index) => {
-      const src = r.cells[0]
-      const endIdx = r.cells.length - 1
-      const mouthCell = endIdx > 0 && !isLand(w, r.cells[endIdx]) ? r.cells[endIdx - 1] : r.cells[endIdx]
-      return {
-        index,
-        cells: r.cells.length,
-        maxFlow: r.flow[endIdx] ?? 0,
-        source: { x: round(w.points[2 * src], POINT_DECIMALS), y: round(w.points[2 * src + 1], POINT_DECIMALS) },
-        mouth: { x: round(w.points[2 * mouthCell], POINT_DECIMALS), y: round(w.points[2 * mouthCell + 1], POINT_DECIMALS) },
-      }
-    })
+    .map((r, index) => ({ index, ...summarizeRiverItem(w, r) }))
     .sort((a, b) => b.maxFlow - a.maxFlow || b.cells - a.cells)
     .slice(0, MAX_MAJOR_RIVERS)
+
+  const autoRivers = w.rivers.filter((r) => r.auto).length
 
   return {
     meta: {
       seed: w.seed,
+      template: w.params.template ?? 'continents',
+      climate: w.params.climate ?? 'northCold',
       width: w.width,
       height: w.height,
       cellCount: n,
@@ -235,7 +251,7 @@ export function inspectWorld(w: World): WorldSummary {
     },
     biomes,
     kingdoms,
-    rivers: { total: w.rivers.length, major: majorRivers },
+    rivers: { total: w.rivers.length, manual: w.rivers.length - autoRivers, auto: autoRivers, major: majorRivers },
     markers: {
       total: w.markers.length,
       truncated: w.markers.length > MAX_LIST_ITEMS,
@@ -263,6 +279,33 @@ export function inspectWorld(w: World): WorldSummary {
       })),
     },
     routes: summarizeRoutes(w, MAX_LIST_ITEMS),
+  }
+}
+
+function summarizeRiverItem(w: World, r: World['rivers'][number]) {
+  const src = r.cells[0]
+  const endIdx = r.cells.length - 1
+  const mouthCell = endIdx > 0 && !isLand(w, r.cells[endIdx]) ? r.cells[endIdx - 1] : r.cells[endIdx]
+  return {
+    id: r.id,
+    name: r.name ?? null,
+    auto: Boolean(r.auto),
+    cells: r.cells.length,
+    maxFlow: r.flow[endIdx] ?? 0,
+    lengthKm: round(riverLengthUnits(w, r) * w.settings.kmPerUnit, 1),
+    source: { x: round(w.points[2 * src], POINT_DECIMALS), y: round(w.points[2 * src + 1], POINT_DECIMALS) },
+    mouth: { x: round(w.points[2 * mouthCell], POINT_DECIMALS), y: round(w.points[2 * mouthCell + 1], POINT_DECIMALS) },
+  }
+}
+
+export function summarizeRivers(w: World, limit = w.rivers.length) {
+  const autoCount = w.rivers.filter((r) => r.auto).length
+  return {
+    total: w.rivers.length,
+    manual: w.rivers.length - autoCount,
+    auto: autoCount,
+    truncated: w.rivers.length > limit,
+    items: w.rivers.slice(0, limit).map((r) => summarizeRiverItem(w, r)),
   }
 }
 

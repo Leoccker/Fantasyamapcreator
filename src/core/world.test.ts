@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Biome, CLASSIC_BIOMES, NO_BIOME } from './biomes'
 import { DEFAULT_SETTINGS, patchSettings } from './settings'
 import { generate } from './generate'
-import { addIcon, addLabel, addMarker, addRoute, patchItem } from './items'
+import { addIcon, addLabel, addMarker, addRiver, addRoute, patchItem } from './items'
 import { generateRoads } from './routes'
 import { parseWorld, serializeWorld, TEXT_LIMITS, WORLD_VERSION, WorldParseError } from './world'
 
@@ -303,6 +303,55 @@ describe('formato v9 (estradas e rotas marítimas)', () => {
   ]
   it.each(badV9)('rejeita %s', (_, spoil) => {
     const o = JSON.parse(serializeWorld(w))
+    spoil(o)
+    expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
+  })
+})
+
+describe('formato v10 (tipos de mundo, climas e rios manuais)', () => {
+  const baseWorld = generate({ ...small, template: 'inland', waterPct: 15, climate: 'equatorial', kingdoms: 2 })
+  const [withRiver] = addRiver(baseWorld, [0, 1, 2], { name: 'Rio Dourado', waypoints: [10, 10, 80, 90] })!
+
+  it('roundtrip preserva template, climate e rios manuais/automáticos', () => {
+    expect(withRiver.params.template).toBe('inland')
+    expect(withRiver.params.climate).toBe('equatorial')
+    expect(parseWorld(serializeWorld(withRiver))).toEqual(withRiver)
+    expect(generate({ seed: baseWorld.seed, width: baseWorld.width, height: baseWorld.height, ...baseWorld.params })).toEqual(baseWorld)
+  })
+
+  it('arquivo v9 sem template/climate e com rios antigos (sem id/auto) abre normalmente', () => {
+    const v9base = generate({ ...small, kingdoms: 2 })
+    const o = JSON.parse(serializeWorld(v9base))
+    o.version = 9
+    delete o.params.template
+    delete o.params.climate
+    o.rivers = o.rivers.map((r: { cells: number[]; flow: number[] }) => ({ cells: r.cells, flow: r.flow }))
+    const loaded = parseWorld(JSON.stringify(o))
+    expect(loaded.version).toBe(WORLD_VERSION)
+    expect(loaded.params.template).toBeUndefined()
+    expect(loaded.params.climate).toBeUndefined()
+    expect(loaded.rivers.every((r) => r.auto === true && Number.isInteger(r.id) && r.id >= 1)).toBe(true)
+    expect(loaded).toEqual(v9base)
+  })
+
+  const badV10: [string, (o: any) => void][] = [
+    ['template desconhecido', (o) => (o.params.template = 'planeta')],
+    ['climate desconhecido', (o) => (o.params.climate = 'vulcanico')],
+    ['id de rio repetido', (o) => o.rivers.push({ ...o.rivers[o.rivers.length - 1] })],
+    ['rio v10 sem id', (o) => delete o.rivers[o.rivers.length - 1].id],
+    ['rio com auto: false', (o) => (o.rivers[o.rivers.length - 1].auto = false)],
+    ['waypoints fora do mapa', (o) => (o.rivers[o.rivers.length - 1].waypoints = [10, 10, 99999, 10])],
+    ['waypoints com número ímpar de coordenadas', (o) => (o.rivers[o.rivers.length - 1].waypoints = [10, 10, 20])],
+    ['waypoints com menos de 2 pontos', (o) => (o.rivers[o.rivers.length - 1].waypoints = [10, 10])],
+    [
+      'rios acima do limite',
+      (o) => {
+        o.rivers = Array.from({ length: TEXT_LIMITS.rivers + 1 }, (_, k) => ({ id: k + 1, cells: [0, 1], flow: [10, 20] }))
+      },
+    ],
+  ]
+  it.each(badV10)('rejeita %s', (_, spoil) => {
+    const o = JSON.parse(serializeWorld(withRiver))
     spoil(o)
     expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
   })

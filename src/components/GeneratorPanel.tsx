@@ -1,11 +1,25 @@
 import type { FormEvent } from 'react'
 import { BIOME_NAMES, LAND_BIOMES, type LandBiome } from '../core/biomes'
 import { SIZES, sizeById, type SizeId } from '../core/mapSize'
-import { LIMITS } from '../core/world'
+import {
+  CLIMATE_MODE_NAMES,
+  CLIMATE_MODES,
+  LIMITS,
+  WORLD_TEMPLATE_NAMES,
+  WORLD_TEMPLATES,
+  type ClimateMode,
+  type WorldTemplate,
+} from '../core/world'
 import { BIOME_COLORS } from '../render/palette'
 
-/** Raw input strings (App clamps them to LIMITS when generating), plus the map size and the land biomes generation may use. */
-export type GenForm = { seed: string; size: SizeId; biomes: LandBiome[] } & Record<keyof typeof LIMITS, string>
+/** Raw input strings (App clamps them to LIMITS when generating), plus the map size, template, climate and land biomes. */
+export type GenForm = {
+  seed: string
+  size: SizeId
+  biomes: LandBiome[]
+  template: WorldTemplate
+  climate: ClimateMode
+} & Record<keyof typeof LIMITS, string>
 
 interface Props {
   form: GenForm
@@ -19,10 +33,21 @@ interface Props {
 }
 
 export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGenerateKingdoms, onGenerateRoads }: Props) {
-  const set = (k: Exclude<keyof GenForm, 'biomes' | 'size'>) => (e: { target: { value: string } }) => onChange({ ...form, [k]: e.target.value })
+  const set = (k: Exclude<keyof GenForm, 'biomes' | 'size' | 'template' | 'climate'>) => (e: { target: { value: string } }) =>
+    onChange({ ...form, [k]: e.target.value })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     onGenerate()
+  }
+  const usesContinents = form.template === 'continents' || form.template === 'archipelago'
+  const isInland = form.template === 'inland'
+
+  const handleTemplateChange = (next: WorldTemplate) => {
+    let waterPct = form.waterPct
+    // Sugere menos água ao entrar no modo Interior (lagos internos), sem travar o controle.
+    if (next === 'inland' && Number(form.waterPct) > 25) waterPct = '15'
+    else if (form.template === 'inland' && next !== 'inland' && Number(form.waterPct) <= 20) waterPct = '60'
+    onChange({ ...form, template: next, waterPct })
   }
 
   return (
@@ -55,13 +80,45 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
         </select>
       </label>
       <label>
-        Continentes
-        <input type="number" step={1} min={LIMITS.continents[0]} max={LIMITS.continents[1]} value={form.continents} onChange={set('continents')} />
+        Tipo de mundo
+        <select value={form.template} onChange={(e) => handleTemplateChange(e.target.value as WorldTemplate)}>
+          {WORLD_TEMPLATES.map((t) => (
+            <option key={t} value={t}>
+              {WORLD_TEMPLATE_NAMES[t]}
+            </option>
+          ))}
+        </select>
       </label>
       <label>
-        <span>Água: {form.waterPct}%</span>
+        Clima
+        <select value={form.climate} onChange={(e) => onChange({ ...form, climate: e.target.value as ClimateMode })}>
+          {CLIMATE_MODES.map((c) => (
+            <option key={c} value={c}>
+              {CLIMATE_MODE_NAMES[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Continentes
+        <input
+          type="number"
+          step={1}
+          min={LIMITS.continents[0]}
+          max={LIMITS.continents[1]}
+          value={form.continents}
+          disabled={!usesContinents}
+          title={usesContinents ? undefined : 'O formato escolhido define o desenho da massa de terra'}
+          onChange={set('continents')}
+        />
+      </label>
+      <label>
+        <span>
+          {isInland ? 'Lagos' : 'Água'}: {form.waterPct}%
+        </span>
         <input type="range" step={1} min={LIMITS.waterPct[0]} max={LIMITS.waterPct[1]} value={form.waterPct} onChange={set('waterPct')} />
       </label>
+      {isInland && <p className="hint">No modo Interior não há mar nas bordas: a água forma lagos internos e rios podem sair pelas bordas.</p>}
       <label>
         Células
         <input type="number" step={500} min={LIMITS.cellCount[0]} max={LIMITS.cellCount[1]} value={form.cellCount} onChange={set('cellCount')} />

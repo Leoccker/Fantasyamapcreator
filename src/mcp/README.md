@@ -45,12 +45,12 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
    - Se o MCP gera ou edita o mapa, a aba aberta atualiza ao vivo (com pulso visual e opção de seguir com a câmera). `Ctrl+Z` no navegador desfaz edições recebidas da IA.
    - Para desativar o live-preview automático ao iniciar o MCP, defina `MAP_MCP_LIVE_PORT=off`.
 
-## Ferramentas disponíveis (16)
+## Ferramentas disponíveis (17)
 
-- **Ciclo de vida:** `generate_world`, `load_world`, `save_world`, `undo_redo`
+- **Ciclo de vida:** `generate_world` (suporta `template`: `continents`, `archipelago`, `pangea`, `inland`, `coast`; e `climate`: `northCold`, `southCold`, `equatorial`, `temperate`), `load_world`, `save_world`, `undo_redo`
 - **Consulta geográfica:** `inspect_world`, `sample_point`, `find_locations`
 - **Escultura e reinos:** `brush_stroke`, `regenerate_kingdoms`, `manage_kingdoms`
-- **Lugares, rotas e configurações:** `manage_markers`, `manage_labels`, `manage_routes` (gera estradas/rotas marítimas, cria entre marcadores ou pontos, lista e remove), `update_settings`
+- **Lugares, rotas, rios e configurações:** `manage_markers`, `manage_labels`, `manage_routes` (gera estradas/rotas marítimas, cria entre marcadores ou pontos, lista e remove), `manage_rivers` (adiciona rios manuais que sobrevivem a edições de relevo, renomeia, lista e remove), `update_settings`
 - **Visualização e tempo real:** `render_preview` (PNG inline / exporta `.png` ou `.svg`), `live_preview` (inicia/para o canal local de sincronização com o navegador)
 
 ## Exemplo de prompt para a IA

@@ -1,10 +1,10 @@
 // The tool table: what each tool is, how the map reacts to it, and which options the panel shows for it.
 import type { BrushTool } from '../core/brush'
 
-export type Tool = 'navigate' | 'select' | 'measure' | BrushTool | 'marker' | 'label' | 'route'
+export type Tool = 'navigate' | 'select' | 'measure' | BrushTool | 'marker' | 'label' | 'route' | 'river'
 
 /** Options shown in the tool panel. */
-export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker' | 'measure' | 'route'
+export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker' | 'measure' | 'route' | 'river'
 
 export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
   | { kind: 'view' } // drag pans
@@ -13,6 +13,7 @@ export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
   | { kind: 'stroke'; brush: BrushTool } // painted strokes with a live preview
   | { kind: 'place'; place: 'marker' | 'label' } // a click adds an item
   | { kind: 'route' } // clique-clique traça estrada/trilha/rota marítima pelo menor custo
+  | { kind: 'river' } // clique-clique traça rio descendo o relevo ou apaga rio existente
 )
 
 export const TOOLS: ToolDef[] = [
@@ -25,6 +26,7 @@ export const TOOLS: ToolDef[] = [
   { id: 'biome', label: 'Pintar bioma', kind: 'stroke', brush: 'biome', controls: ['radius', 'biome'] },
   { id: 'kingdom', label: 'Pintar reino', kind: 'stroke', brush: 'kingdom', controls: ['radius', 'state'] },
   { id: 'route', label: 'Estrada', kind: 'route', controls: ['route'] },
+  { id: 'river', label: 'Rio', kind: 'river', controls: ['river'] },
   { id: 'marker', label: 'Marcador', kind: 'place', place: 'marker', controls: ['marker'] },
   { id: 'label', label: 'Rótulo', kind: 'place', place: 'label', controls: [] },
 ]

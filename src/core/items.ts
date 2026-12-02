@@ -5,6 +5,8 @@ import { KINGDOM_COLORS, stateCenter } from './kingdoms'
 import { iconDef, isIconSrc, ICON_LIMITS, type CustomIcon } from './icons'
 import { getMesh } from './mesh'
 import { makeNamer, NAME_CULTURES, type NameCulture, type NameKind } from './names'
+import { normalizeFlatPoints } from './polyline'
+import { computeManualRiverFlow, nextRiverId, normalizeRiverWaypoints, riverMidpoint, riverPolyline, type RiverWidth } from './rivers'
 import { rngFor } from './rng'
 import { pointToPolylineDistSq, routeMidpoint } from './routes'
 import {
@@ -17,13 +19,14 @@ import {
   type LabelStyle,
   type Marker,
   type MarkerKind,
+  type River,
   type Route,
   type RouteKind,
   type State,
   type World,
 } from './world'
 
-export type Sel = { type: 'state' | 'marker' | 'label' | 'route'; id: number }
+export type Sel = { type: 'state' | 'marker' | 'label' | 'route' | 'river'; id: number }
 
 /** Marker icon size in map units. */
 export const MARKER_SIZE = 12
@@ -33,15 +36,23 @@ export const sameSel = (a: Sel | null | undefined, b: Sel) => a?.type === b.type
 export const selKey = (s: Sel) => `${s.type}-${s.id}`
 
 /** The item a selection points at, or undefined if it no longer exists (e.g. after undo). */
-export function findItem(w: World, sel: Sel): State | Marker | Label | Route | undefined {
-  const list: (State | Marker | Label | Route)[] =
-    sel.type === 'marker' ? w.markers : sel.type === 'label' ? w.labels : sel.type === 'route' ? w.routes : w.states
+export function findItem(w: World, sel: Sel): State | Marker | Label | Route | River | undefined {
+  const list: (State | Marker | Label | Route | River)[] =
+    sel.type === 'marker'
+      ? w.markers
+      : sel.type === 'label'
+        ? w.labels
+        : sel.type === 'route'
+          ? w.routes
+          : sel.type === 'river'
+            ? w.rivers
+            : w.states
   return list.find((it) => it.id === sel.id)
 }
 
 export const itemExists = (w: World, sel: Sel | null): sel is Sel => sel !== null && findItem(w, sel) !== undefined
 
-/** Where to look for an item: a marker/label's position, a route's midpoint, or a kingdom's capital/middle. */
+/** Where to look for an item: a marker/label's position, a route/river's midpoint, or a kingdom's capital/middle. */
 export function itemCenter(w: World, sel: Sel): { x: number; y: number } | null {
   if (sel.type === 'state') {
     const c = stateCenter(w, sel.id)
@@ -50,6 +61,10 @@ export function itemCenter(w: World, sel: Sel): { x: number; y: number } | null 
   if (sel.type === 'route') {
     const r = w.routes.find((x) => x.id === sel.id)
     return r ? routeMidpoint(r.points) : null
+  }
+  if (sel.type === 'river') {
+    const r = w.rivers.find((x) => x.id === sel.id)
+    return r ? riverMidpoint(w, r) : null
   }
   const it = findItem(w, sel) as Marker | Label | undefined
   return it ? { x: it.x, y: it.y } : null
@@ -142,23 +157,42 @@ export function addLabel(w: World, x: number, y: number): [World, Sel] {
 
 /** Adiciona uma estrada, trilha ou rota marítima manual. Retorna null se houver menos de 2 pontos válidos ou atingir o limite. */
 export function addRoute(w: World, kind: RouteKind, rawPoints: readonly number[], name?: string): [World, Sel] | null {
-  if (!ROUTE_KINDS.includes(kind) || w.routes.length >= TEXT_LIMITS.routes || rawPoints.length < 4 || rawPoints.length % 2 !== 0) {
-    return null
-  }
-  const pts: number[] = []
-  for (let i = 0; i < rawPoints.length && pts.length < TEXT_LIMITS.routePoints * 2; i += 2) {
-    const rx = rawPoints[i]
-    const ry = rawPoints[i + 1]
-    if (!Number.isFinite(rx) || !Number.isFinite(ry)) return null
-    const { x, y } = onMap(w, rx, ry)
-    if (pts.length >= 2 && pts[pts.length - 2] === x && pts[pts.length - 1] === y) continue
-    pts.push(x, y)
-  }
-  if (pts.length < 4) return null
+  if (!ROUTE_KINDS.includes(kind) || w.routes.length >= TEXT_LIMITS.routes) return null
+  const pts = normalizeFlatPoints(rawPoints, w.width, w.height, TEXT_LIMITS.routePoints)
+  if (!pts) return null
   const id = w.nextId
   const cleanName = name?.trim().slice(0, TEXT_LIMITS.name)
   const route: Route = { id, kind, points: pts, ...(cleanName ? { name: cleanName } : {}) }
   return [{ ...w, routes: [...w.routes, route], nextId: id + 1 }, { type: 'route', id }]
+}
+
+/** Adiciona um rio desenhado à mão (sem `auto`, sobrevive a edições de relevo). Retorna null se inválido ou no limite. */
+export function addRiver(
+  w: World,
+  rawCells: readonly number[],
+  opts?: { name?: string; width?: RiverWidth; waypoints?: readonly number[] },
+): [World, Sel] | null {
+  const n = w.points.length / 2
+  if (w.rivers.length >= TEXT_LIMITS.rivers || rawCells.length < 2 || rawCells.length > TEXT_LIMITS.riverCells) return null
+  const cells: number[] = []
+  for (const c of rawCells) {
+    if (!Number.isInteger(c) || c < 0 || c >= n) return null
+    if (cells.length && cells[cells.length - 1] === c) continue
+    cells.push(c)
+  }
+  if (cells.length < 2) return null
+  const id = nextRiverId(w)
+  const flow = computeManualRiverFlow(w, cells, opts?.width ?? 'medium')
+  const cleanName = opts?.name?.trim().slice(0, TEXT_LIMITS.name)
+  const waypoints = normalizeRiverWaypoints(w, opts?.waypoints)
+  const river: River = {
+    id,
+    cells,
+    flow,
+    ...(cleanName ? { name: cleanName } : {}),
+    ...(waypoints ? { waypoints } : {}),
+  }
+  return [{ ...w, rivers: [...w.rivers, river] }, { type: 'river', id }]
 }
 
 /** A new, empty kingdom to paint with the kingdom brush. */
@@ -273,6 +307,17 @@ export function patchItem(w: World, sel: Sel, patch: Patch): World {
     else updated.name = nextName
     return { ...w, routes: w.routes.map((r) => (r === old ? updated : r)) }
   }
+  if (sel.type === 'river') {
+    const old = w.rivers.find((r) => r.id === sel.id)
+    if (!old) return w
+    const rawName = p.name !== undefined ? p.name.trim() : undefined
+    const nextName = rawName === undefined ? old.name : rawName || undefined
+    if (nextName === old.name) return w
+    const updated: River = withoutAuto({ ...old })
+    if (nextName === undefined) delete updated.name
+    else updated.name = nextName
+    return { ...w, rivers: w.rivers.map((r) => (r === old ? updated : r)) }
+  }
   if (p.capital !== undefined && p.capital !== null && !w.markers.some((m) => m.id === p.capital)) delete p.capital
   const states = update(w.states, sel.id, p, ['name', 'color', 'capital', 'culture'])
   return states === w.states ? w : { ...w, states }
@@ -280,7 +325,7 @@ export function patchItem(w: World, sel: Sel, patch: Patch): World {
 
 export const moveItem = (w: World, sel: Sel, x: number, y: number) => patchItem(w, sel, { x, y })
 
-/** Removes a marker, label, or kingdom (clearing the deleted kingdom's cells to unclaimed land). */
+/** Removes a marker, label, route, river, or kingdom (clearing the deleted kingdom's cells to unclaimed land). */
 export function removeItem(w: World, sel: Sel): World {
   if (!findItem(w, sel)) return w
   if (sel.type === 'state') {
@@ -290,20 +335,27 @@ export function removeItem(w: World, sel: Sel): World {
   }
   if (sel.type === 'label') return { ...w, labels: w.labels.filter((l) => l.id !== sel.id) }
   if (sel.type === 'route') return { ...w, routes: w.routes.filter((r) => r.id !== sel.id) }
+  if (sel.type === 'river') return { ...w, rivers: w.rivers.filter((r) => r.id !== sel.id) }
   const states = w.states.map((s) => (s.capital === sel.id ? { ...s, capital: null } : s))
   return { ...w, markers: w.markers.filter((m) => m.id !== sel.id), states }
 }
 
 /**
  * What is under (x, y): markers first (top-most), then labels (rotated box or curved arc; width estimated from
- * the text, no canvas needed), then the kingdom of the cell. `slop` widens the hit area, in map units.
+ * the text, no canvas needed), then routes, rivers, and finally the kingdom of the cell. `slop` widens the hit area, in map units.
  */
 export function hitTest(
   w: World,
   x: number,
   y: number,
   slop: number,
-  shown: { markers: boolean; labels: boolean; roads?: boolean; seaRoutes?: boolean } = { markers: true, labels: true, roads: true, seaRoutes: true },
+  shown: { markers: boolean; labels: boolean; roads?: boolean; seaRoutes?: boolean; rivers?: boolean } = {
+    markers: true,
+    labels: true,
+    roads: true,
+    seaRoutes: true,
+    rivers: true,
+  },
 ): Sel | null {
   for (let k = shown.markers ? w.markers.length - 1 : -1; k >= 0; k--) {
     const m = w.markers[k]
@@ -339,6 +391,14 @@ export function hitTest(
     if (!visible) continue
     if (pointToPolylineDistSq(r.points, x, y) <= routeSlopSq) return { type: 'route', id: r.id }
   }
+  if (shown.rivers !== false) {
+    const mesh = getMesh(w)
+    const riverSlopSq = (4.5 + slop) ** 2
+    for (let k = w.rivers.length - 1; k >= 0; k--) {
+      const r = w.rivers[k]
+      if (pointToPolylineDistSq(riverPolyline(w, r, mesh), x, y) <= riverSlopSq) return { type: 'river', id: r.id }
+    }
+  }
   const s = w.stateId[getMesh(w).delaunay.find(x, y)]
   return s && w.states.some((st) => st.id === s) ? { type: 'state', id: s } : null
 }
@@ -350,6 +410,7 @@ export function hasHandEdits(w: World): boolean {
     w.states.some((s) => !s.auto) ||
     w.markers.some((m) => !m.auto) ||
     w.labels.some((l) => !l.auto) ||
-    w.routes.some((r) => !r.auto)
+    w.routes.some((r) => !r.auto) ||
+    w.rivers.some((r) => !r.auto)
   )
 }
