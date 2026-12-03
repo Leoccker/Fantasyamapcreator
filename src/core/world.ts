@@ -213,15 +213,37 @@ export const round = (v: number, d: number) => {
   return Math.round(v * k) / k + 0 // + 0 turns -0 into 0, which is what JSON gives back
 }
 
+const ENCODED_WORLD_KEYS = ['points', 'elevation', 'biome', 'biomeOverride', 'stateId'] as const satisfies readonly (keyof World)[]
+
+function serializeWorldField(w: World, key: keyof World): unknown {
+  switch (key) {
+    case 'points':
+      return Array.from(w.points, (v) => round(v, POINT_DECIMALS))
+    case 'elevation':
+      return Array.from(w.elevation, (v) => round(v, ELEVATION_DECIMALS))
+    case 'biome':
+      return Array.from(w.biome)
+    case 'biomeOverride':
+      return sparseOverride(w.biomeOverride)
+    case 'stateId':
+      return Array.from(w.stateId)
+    default:
+      return w[key]
+  }
+}
+
+export function serializeWorldKeys(w: World, keys: readonly (keyof World)[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of keys) out[key] = serializeWorldField(w, key)
+  return out
+}
+
+export function toSerializable(w: World): Record<string, unknown> {
+  return { ...w, ...serializeWorldKeys(w, ENCODED_WORLD_KEYS) }
+}
+
 export function serializeWorld(w: World): string {
-  return JSON.stringify({
-    ...w,
-    points: Array.from(w.points, (v) => round(v, POINT_DECIMALS)),
-    elevation: Array.from(w.elevation, (v) => round(v, ELEVATION_DECIMALS)),
-    biome: Array.from(w.biome),
-    biomeOverride: sparseOverride(w.biomeOverride),
-    stateId: Array.from(w.stateId),
-  })
+  return JSON.stringify(toSerializable(w))
 }
 
 /** Flat [cell0, biome0, cell1, biome1, ...] of painted cells only; [] for an unedited map. */
@@ -231,7 +253,7 @@ function sparseOverride(o: Uint8Array): number[] {
   return out
 }
 
-/** Parses and fully validates a saved world. Throws WorldParseError; never returns a half-valid World. */
+/** Parses and fully validates a saved world JSON string. Throws WorldParseError; never returns a half-valid World. */
 export function parseWorld(json: string): World {
   let raw: unknown
   try {
@@ -239,6 +261,11 @@ export function parseWorld(json: string): World {
   } catch {
     throw new WorldParseError('O arquivo não é um JSON válido.')
   }
+  return parseWorldObject(raw)
+}
+
+/** Parses and fully validates an already-parsed world object. Throws WorldParseError; never returns a half-valid World. */
+export function parseWorldObject(raw: unknown): World {
   const o = obj(raw, 'mapa')
   const version = num(o.version, 'version')
   if (version > WORLD_VERSION) throw new WorldParseError(`Versão ${version} é mais nova que este app (${WORLD_VERSION}).`)

@@ -4,6 +4,7 @@ import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/i
 import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
 import { getMesh } from '../core/mesh'
 import { CULTURE_NAMES, NAME_CULTURES, type NameCulture } from '../core/names'
+import { foldText } from '../core/placeQuery'
 import { RIVER_WIDTH_NAMES, riverLengthUnits, riverMaxFlow, riverWidthClass, type RiverWidth } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
 import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
@@ -36,8 +37,6 @@ const RIVER_FILTER_OPTIONS: readonly { id: RiverWidth; label: string }[] = [
   { id: 'narrow', label: 'Pequenos' },
 ]
 
-/** Case- and accent-insensitive "contains". */
-const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 /** Editor input guards: ignore empty names/texts and non-numbers. */
 const nonEmpty = (f: (v: string) => void) => (v: string) => v.trim() && f(v.trim())
 
@@ -60,8 +59,8 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
     onDelete(s)
     requestAnimationFrame(() => searchRef.current?.focus())
   }
-  const q = norm(query.trim())
-  const match = (...texts: string[]) => !q || texts.some((t) => norm(t).includes(q))
+  const q = foldText(query.trim())
+  const match = (...texts: string[]) => !q || texts.some((t) => foldText(t).includes(q))
   const states = world.states.filter((s) => match(s.name, CULTURE_NAMES[s.culture ?? 'classic']))
   const markers = world.markers.filter((m) => {
     const cat = markerCategory(m.kind)

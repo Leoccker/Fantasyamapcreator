@@ -38,6 +38,18 @@ export interface LandMask {
   land: Uint8Array
 }
 
+/** The drawing's size: the viewBox, else width/height in plain numbers or px (not %, em...). */
+export function svgSizeFrom(getAttr: (name: string) => string | null): { w: number; h: number } | null {
+  const box = (getAttr('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
+  if (box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0) return { w: box[2], h: box[3] }
+  const len = (a: string) => {
+    const m = /^\s*([\d.]+)\s*(px)?\s*$/.exec(getAttr(a) ?? '')
+    return m ? Number(m[1]) : NaN
+  }
+  const [w, h] = [len('width'), len('height')]
+  return w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h) ? { w, h } : null
+}
+
 /** Fits a drawing of svgW x svgH into a map with its proportions, long side `longSide`, plus the sea margin. */
 export function maskLayout(svgW: number, svgH: number, longSide = DEFAULT_SIZE.width): MaskLayout {
   if (!(svgW > 0 && svgH > 0 && Number.isFinite(svgW) && Number.isFinite(svgH))) throw new ImportMapError('O SVG tem um tamanho inválido.')

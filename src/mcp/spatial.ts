@@ -475,28 +475,31 @@ export interface FindLocationsResult {
 const MOUNTAIN_MIN_ALT = 0.55
 const LOWLAND_MAX_ALT = 0.35
 
-function inQuadrant(x: number, y: number, w: number, h: number, q: Quadrant): boolean {
-  const hx = w / 2
-  const hy = h / 2
+export function quadrantBounds(
+  w: Pick<World, 'width' | 'height'>,
+  q: Quadrant,
+): { minX: number; maxX: number; minY: number; maxY: number } {
+  const hx = w.width / 2
+  const hy = w.height / 2
   switch (q) {
     case 'nw':
-      return x <= hx && y <= hy
+      return { minX: 0, maxX: hx, minY: 0, maxY: hy }
     case 'ne':
-      return x >= hx && y <= hy
+      return { minX: hx, maxX: w.width, minY: 0, maxY: hy }
     case 'sw':
-      return x <= hx && y >= hy
+      return { minX: 0, maxX: hx, minY: hy, maxY: w.height }
     case 'se':
-      return x >= hx && y >= hy
+      return { minX: hx, maxX: w.width, minY: hy, maxY: w.height }
     case 'n':
-      return y <= hy
+      return { minX: 0, maxX: w.width, minY: 0, maxY: hy }
     case 's':
-      return y >= hy
+      return { minX: 0, maxX: w.width, minY: hy, maxY: w.height }
     case 'w':
-      return x <= hx
+      return { minX: 0, maxX: hx, minY: 0, maxY: w.height }
     case 'e':
-      return x >= hx
+      return { minX: hx, maxX: w.width, minY: 0, maxY: w.height }
     case 'center':
-      return x >= w * 0.25 && x <= w * 0.75 && y >= h * 0.25 && y <= h * 0.75
+      return { minX: w.width * 0.25, maxX: w.width * 0.75, minY: w.height * 0.25, maxY: w.height * 0.75 }
   }
 }
 
@@ -506,6 +509,7 @@ export function findLocations(w: World, query: LocationQuery): FindLocationsResu
   const n = mesh.n
   const terrain = query.terrain ?? 'land'
   const limit = Math.max(1, Math.min(20, query.limit ?? 5))
+  const quadBox = query.quadrant ? quadrantBounds(w, query.quadrant) : null
 
   // Precompute river cell membership / mouth flow only when needed.
   let riverCells: Set<number> | null = null
@@ -601,7 +605,7 @@ export function findLocations(w: World, query: LocationQuery): FindLocationsResu
     const x = w.points[2 * i]
     const y = w.points[2 * i + 1]
     if (overlays && (inBox(x, y, overlays.compass) || inBox(x, y, overlays.scaleBar))) continue
-    if (query.quadrant && !inQuadrant(x, y, w.width, w.height, query.quadrant)) continue
+    if (quadBox && !inBox(x, y, quadBox)) continue
     if (query.bounds) {
       const { minX, maxX, minY, maxY } = query.bounds
       if (x < minX || x > maxX || y < minY || y > maxY) continue

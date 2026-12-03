@@ -1,4 +1,5 @@
 // In-memory editing session for the MCP server: active World, undo/redo history, revision tracking, and safe path resolution.
+import crypto from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { createHistory, type History } from '../core/history'
@@ -30,6 +31,7 @@ export interface SessionChangeEvent {
 }
 
 export class MapSession {
+  readonly id = crypto.randomUUID()
   private current: World | null = null
   private path: string | null = null
   private history: History<World>

@@ -28,6 +28,7 @@ export const LAYERS = {
   frame: 'Moldura',
 } as const
 export type LayerId = keyof typeof LAYERS
+export const LAYER_IDS = Object.keys(LAYERS) as LayerId[]
 export type Layers = Record<LayerId, boolean>
 export const DEFAULT_LAYERS: Layers = {
   paper: true,

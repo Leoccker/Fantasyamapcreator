@@ -1,4 +1,4 @@
-import { ImportMapError, landFromRgba, maskLayout, type LandMask } from '../core/importMask'
+import { ImportMapError, landFromRgba, maskLayout, svgSizeFrom, type LandMask } from '../core/importMask'
 
 const MAX_FILE = 5_000_000
 
@@ -12,7 +12,7 @@ export async function svgToLandMask(file: File, longSide: number): Promise<LandM
   const doc = new DOMParser().parseFromString(await file.text(), 'image/svg+xml')
   const root = doc.documentElement
   if (doc.getElementsByTagName('parsererror').length || root.localName !== 'svg') throw new ImportMapError('O arquivo não é um SVG válido.')
-  const size = svgSize(root)
+  const size = svgSizeFrom((a) => root.getAttribute(a))
   if (!size) throw new ImportMapError('O SVG não informa seu tamanho (faltam viewBox, width e height).')
 
   const layout = maskLayout(size.w, size.h, longSide)
@@ -45,16 +45,4 @@ export async function svgToLandMask(file: File, longSide: number): Promise<LandM
   } finally {
     URL.revokeObjectURL(url)
   }
-}
-
-/** The drawing's size: the viewBox, else width/height in plain numbers or px (not %, em...). */
-function svgSize(root: Element): { w: number; h: number } | null {
-  const box = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
-  if (box.length === 4 && box[2] > 0 && box[3] > 0) return { w: box[2], h: box[3] }
-  const len = (a: string) => {
-    const m = /^\s*([\d.]+)\s*(px)?\s*$/.exec(root.getAttribute(a) ?? '')
-    return m ? Number(m[1]) : NaN
-  }
-  const [w, h] = [len('width'), len('height')]
-  return w > 0 && h > 0 ? { w, h } : null
 }

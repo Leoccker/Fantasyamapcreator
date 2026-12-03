@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { afterEach, describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
 import { addIcon, addMarker, addRiver, addRoute } from '../core/items'
 import { findRiverPath } from '../core/rivers'
@@ -6,20 +12,29 @@ import { generateRoads } from '../core/routes'
 import { patchSettings } from '../core/settings'
 import { RIVER, ROAD_INK } from '../render/palette'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
+import { MapSession } from './session'
+import { registerRenderTools } from './tools/render'
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 // Minimal valid 1x1 PNG data URL to verify uploaded icons do not crash headless rendering in Node.
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const TINY_WEBP = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
 
 describe('renderHeadless', () => {
+  const tempDirs: string[] = []
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
+  })
+
   const base = patchSettings(
     generate({ seed: 'render-test', width: 1000, height: 625, cellCount: 3000, continents: 2, waterPct: 58, kingdoms: 3 }),
     { title: 'Reino de Eldoria' },
   )
 
-  it('renders a standalone SVG with map layers, title, and the uploaded custom icon', () => {
+  it('renders a standalone SVG with map layers, title, and deduplicated uploaded custom icon', () => {
     const withIcon = addIcon(base, 'Brasão', TINY_PNG)!
-    const [world] = addMarker(withIcon[0], 'castle', 500, 300, withIcon[1])
+    const [w1] = addMarker(withIcon[0], 'castle', 500, 300, withIcon[1])
+    const [world] = addMarker(w1, 'castle', 540, 320, withIcon[1])
 
     const svg = renderWorldSvg(world, { layers: { tint: true, grid: true } })
     expect(svg.startsWith('<?xml version="1.0"')).toBe(true)
@@ -28,13 +43,85 @@ describe('renderHeadless', () => {
     expect(svg).toContain('Reino de Eldoria')
     expect(svg).toContain('mcpLandClip')
     expect(svg).toContain(`xlink:href="${TINY_PNG}"`) // the uploaded icon, not the kind's fallback
+    expect(svg.match(/<image id="img\d+"/g)?.length).toBe(1)
+    expect(svg.match(/<use xlink:href="#img0"/g)?.length).toBe(2)
+    expect(svg).not.toContain('@font-face')
+  })
+
+  it('embeds @font-face only when embedFonts is true', () => {
+    const svgPlain = renderWorldSvg(base)
+    expect(svgPlain).not.toContain('@font-face')
+
+    const svgWithFonts = renderWorldSvg(base, { embedFonts: true })
+    expect(svgWithFonts).toContain("<style>@font-face{font-family:'IM Fell English'")
+    expect(svgWithFonts).toContain('font-style:italic')
+    expect(svgWithFonts).toContain('data:font/woff2;base64,')
+  })
+
+  it('supports crop and focusKingdomId in SVG and PNG rendering', () => {
+    const croppedSvg = renderWorldSvg(base, { crop: { minX: 200, minY: 150, maxX: 500, maxY: 350 } })
+    expect(croppedSvg).toContain('width="300" height="200" viewBox="200 150 300 200"')
+
+    const croppedPng = renderWorldPng(base, { crop: { minX: 200, minY: 150, maxX: 500, maxY: 350 }, maxWidth: 600 })
+    expect(croppedPng.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+    expect(croppedPng.width).toBe(600)
+    expect(croppedPng.height).toBe(400)
+    expect(croppedPng.viewBox).toEqual({ x: 200, y: 150, w: 300, h: 200 })
+
+    const kId = base.states[0].id
+    const focused = renderWorldPng(base, { focusKingdomId: kId, margin: 0.1, maxWidth: 640 })
+    expect(focused.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
+    expect(focused.viewBox.w).toBeLessThan(base.width)
+    expect(focused.width).toBeLessThanOrEqual(640)
+    expect(focused.height).toBeLessThanOrEqual(4096)
+  })
+
+  it('exposes crop, focusKingdomId, embedFonts on SVG export, and WebP icon warning in render_preview tool', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-render-tool-'))
+    tempDirs.push(dir)
+
+    const withWebp = addIcon(base, 'Escudo WebP', TINY_WEBP)!
+    const [world] = addMarker(withWebp[0], 'castle', 300, 250, withWebp[1])
+
+    const server = new McpServer({ name: 'test-render', version: '0.1.0' })
+    const session = new MapSession()
+    session.setWorld(world)
+    registerRenderTools({ server, session, liveBridge: {} as never, workdir: dir })
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'test-client', version: '0.1.0' })
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+    // SVG-only export with crop embeds @font-face, returns rounded cropped dimensions + viewBox + WebP warning
+    const res = await client.callTool({
+      name: 'render_preview',
+      arguments: {
+        crop: { minX: 200, minY: 150, maxX: 500, maxY: 350 },
+        outputPath: 'crop.svg',
+        returnImage: false,
+      },
+    })
+    const text = (res.content as { type: string; text?: string }[]).find((c) => c.type === 'text')?.text!
+    const payload = JSON.parse(text)
+    expect(payload.ok).toBe(true)
+    expect(payload.width).toBe(300)
+    expect(payload.height).toBe(200)
+    expect(payload.viewBox).toEqual({ x: 200, y: 150, w: 300, h: 200 })
+    expect(payload.savedFormat).toBe('svg')
+    expect(payload.warnings).toHaveLength(1)
+    expect(payload.warnings[0]).toContain('WebP')
+
+    const savedSvg = await readFile(path.join(dir, 'crop.svg'), 'utf8')
+    expect(savedSvg).toContain('@font-face')
+    expect(savedSvg).toContain('viewBox="200 150 300 200"')
   })
 
   it('rasterizes a valid PNG buffer at requested maxWidth', () => {
-    const { png, width, height } = renderWorldPng(base, { maxWidth: 640 })
+    const { png, width, height, viewBox } = renderWorldPng(base, { maxWidth: 640 })
     expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
     expect(width).toBe(640)
     expect(height).toBeGreaterThan(300)
+    expect(viewBox.w).toBeGreaterThan(base.width)
     expect(png.byteLength).toBeGreaterThan(5_000)
   })
 
