@@ -1,6 +1,46 @@
 // Shared types and pure helpers for live synchronization between the MCP server and the browser editor.
 // Runs in both Node and browser with zero platform-specific imports.
-import type { River, Route, State, World } from './world'
+import type { Sel } from './items'
+import type { World } from './world'
+
+const WORLD_KEY_MAP = {
+  version: 1,
+  seed: 1,
+  width: 1,
+  height: 1,
+  params: 1,
+  seaLevel: 1,
+  points: 1,
+  elevation: 1,
+  biome: 1,
+  biomeOverride: 1,
+  rivers: 1,
+  stateId: 1,
+  states: 1,
+  markers: 1,
+  labels: 1,
+  routes: 1,
+  nextId: 1,
+  icons: 1,
+  settings: 1,
+} as const satisfies Record<keyof World, 1>
+
+export const WORLD_KEYS: readonly (keyof World)[] = Object.keys(WORLD_KEY_MAP) as (keyof World)[]
+
+export const WORLD_KEY_SET: ReadonlySet<string> = new Set(WORLD_KEYS)
+
+/** Returns top-level World keys whose reference identity changed between immutable snapshots. */
+export function changedWorldKeys(prev: World, next: World): (keyof World)[] {
+  const changed: (keyof World)[] = []
+  for (const k of WORLD_KEYS) {
+    if (prev[k] !== next[k]) changed.push(k)
+  }
+  return changed
+}
+
+export interface WorldDelta {
+  set: Record<string, unknown>
+}
 
 export type LiveHighlight =
   | { kind: 'point'; x: number; y: number; label?: string }
@@ -9,16 +49,21 @@ export type LiveHighlight =
 
 export interface LiveWorldEvent {
   rev: number
+  baseRev?: number | null
+  sessionId?: string
   source: 'mcp' | 'browser'
   clientId?: string
   reason: string
   replaced: boolean
   worldJson: string | null
+  delta?: WorldDelta
   highlights?: LiveHighlight[]
 }
 
 export interface LivePushRequest {
-  worldJson: string
+  worldJson?: string
+  delta?: WorldDelta
+  sessionId?: string
   baseRev?: number
   clientId?: string
   reason?: string
@@ -28,6 +73,8 @@ export interface LivePushResponse {
   ok: boolean
   rev: number
   conflict: boolean
+  needFull?: boolean
+  sessionId?: string
   error?: string
 }
 
@@ -36,6 +83,31 @@ export interface LiveHealthResponse {
   rev: number
   hasWorld: boolean
   clients: number
+  sessionId?: string
+}
+
+export interface LiveViewState {
+  selection: Sel | null
+  layers: Record<string, boolean>
+}
+
+export interface LiveViewPush extends LiveViewState {
+  sessionId?: string
+  clientId: string
+  mapRev?: number
+}
+
+export interface LiveViewRecord extends LiveViewState {
+  clientId: string
+  mapRev?: number
+  updatedAt: number
+}
+
+export interface LiveViewEvent {
+  sessionId?: string
+  targetClientId?: string
+  selection?: Sel | null
+  layers?: Record<string, boolean>
 }
 
 function typedEqual(a: Float32Array | Uint8Array | Uint16Array, b: Float32Array | Uint8Array | Uint16Array): boolean {
@@ -45,52 +117,44 @@ function typedEqual(a: Float32Array | Uint8Array | Uint16Array, b: Float32Array 
   return true
 }
 
-function numArrayEqual(a: number[], b: number[]): boolean {
+function numArrayEqual(a: readonly number[], b: readonly number[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
 }
 
-function riversEqual(a: River[], b: River[]): boolean {
+function shallowEqual(a: object, b: object): boolean {
   if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]
-    const y = b[i]
-    if (x.id !== y.id || x.name !== y.name || x.auto !== y.auto) return false
-    if (!numArrayEqual(x.cells, y.cells) || !numArrayEqual(x.flow, y.flow)) return false
-    if ((x.waypoints === undefined) !== (y.waypoints === undefined)) return false
-    if (x.waypoints && y.waypoints && !numArrayEqual(x.waypoints, y.waypoints)) return false
+  const ra = a as Record<string, unknown>
+  const rb = b as Record<string, unknown>
+  const keys = Object.keys(ra)
+  if (keys.length !== Object.keys(rb).length) return false
+  for (const k of keys) {
+    if (!Object.hasOwn(rb, k)) return false
+    const va = ra[k]
+    const vb = rb[k]
+    if (va === vb) continue
+    if (Array.isArray(va) && Array.isArray(vb)) {
+      if (!numArrayEqual(va as number[], vb as number[])) return false
+      continue
+    }
+    return false
   }
   return true
 }
 
-function statesEqual(a: State[], b: State[]): boolean {
+function listEqual<T extends object>(a: readonly T[], b: readonly T[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]
-    const y = b[i]
-    if (x.id !== y.id || x.name !== y.name || x.color !== y.color || x.capital !== y.capital || x.culture !== y.culture || x.auto !== y.auto) return false
-  }
-  return true
-}
-
-function routesEqual(a: Route[], b: Route[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]
-    const y = b[i]
-    if (x.id !== y.id || x.kind !== y.kind || x.name !== y.name || x.auto !== y.auto || !numArrayEqual(x.points, y.points)) return false
-  }
+  for (let i = 0; i < a.length; i++) if (!shallowEqual(a[i], b[i])) return false
   return true
 }
 
 /**
- * Reuses identical typed-array, river, state, and route references from `prev` when deserializing an updated World.
- * This prevents unnecessary Delaunay mesh rebuilds, offscreen canvas redraws, and camera resets on incremental syncs.
+ * Reuses identical typed-array, river, state, route, marker, label, icon, settings, and params references from `prev`
+ * when deserializing an updated World.
+ * This prevents unnecessary Delaunay mesh rebuilds, offscreen canvas redraws, camera resets, and spurious delta keys.
  */
 export function reuseUnchangedWorldData(prev: World | null, next: World): World {
   if (!prev) return next
@@ -100,9 +164,14 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
   const biome = points === prev.points && typedEqual(prev.biome, next.biome) ? prev.biome : next.biome
   const biomeOverride = points === prev.points && typedEqual(prev.biomeOverride, next.biomeOverride) ? prev.biomeOverride : next.biomeOverride
   const stateId = points === prev.points && typedEqual(prev.stateId, next.stateId) ? prev.stateId : next.stateId
-  const rivers = points === prev.points && riversEqual(prev.rivers, next.rivers) ? prev.rivers : next.rivers
-  const states = statesEqual(prev.states, next.states) ? prev.states : next.states
-  const routes = routesEqual(prev.routes, next.routes) ? prev.routes : next.routes
+  const rivers = points === prev.points && listEqual(prev.rivers, next.rivers) ? prev.rivers : next.rivers
+  const states = listEqual(prev.states, next.states) ? prev.states : next.states
+  const routes = listEqual(prev.routes, next.routes) ? prev.routes : next.routes
+  const markers = listEqual(prev.markers, next.markers) ? prev.markers : next.markers
+  const labels = listEqual(prev.labels, next.labels) ? prev.labels : next.labels
+  const icons = listEqual(prev.icons, next.icons) ? prev.icons : next.icons
+  const settings = shallowEqual(prev.settings, next.settings) ? prev.settings : next.settings
+  const params = shallowEqual(prev.params, next.params) ? prev.params : next.params
   if (
     points === next.points &&
     elevation === next.elevation &&
@@ -111,11 +180,16 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
     stateId === next.stateId &&
     rivers === next.rivers &&
     states === next.states &&
-    routes === next.routes
+    routes === next.routes &&
+    markers === next.markers &&
+    labels === next.labels &&
+    icons === next.icons &&
+    settings === next.settings &&
+    params === next.params
   ) {
     return next
   }
-  return { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states, routes }
+  return { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states, routes, markers, labels, icons, settings, params }
 }
 
 /** Focal point of a visual highlight, used for optional camera centering. */
@@ -136,6 +210,7 @@ export function highlightCenter(h: LiveHighlight): { x: number; y: number } {
 const REASON_LABELS: Record<string, string> = {
   generate_world: 'IA gerou um novo mapa.',
   load_world: 'IA carregou um mapa.',
+  import_svg_outline: 'IA importou um contorno SVG.',
   brush_stroke: 'IA esculpiu o mapa com pincel.',
   regenerate_kingdoms: 'IA regerou os reinos.',
   regenerate_places: 'IA regerou os lugares do mapa.',
@@ -144,10 +219,17 @@ const REASON_LABELS: Record<string, string> = {
   manage_kingdoms: 'IA atualizou reinos.',
   manage_routes: 'IA atualizou estradas e rotas.',
   manage_rivers: 'IA atualizou os rios.',
+  manage_icons: 'IA atualizou os ícones personalizados.',
   update_settings: 'IA alterou configurações do mapa.',
   undo: 'IA desfez a última alteração.',
   redo: 'IA refez a alteração.',
   browser_edit: 'Mapa sincronizado com outra aba.',
+  browser_undo: 'Alteração desfeita no navegador.',
+  browser_redo: 'Alteração refeita no navegador.',
+  browser_replace: 'Novo mapa sincronizado com outra aba.',
+  browser_sync: 'Mapa sincronizado com o navegador.',
+  browser_keep: 'Alterações locais mantidas no navegador.',
+  resync: 'Mapa ressincronizado com o servidor MCP.',
 }
 
 export function describeLiveReason(reason: string, highlight?: LiveHighlight): string {

@@ -12,11 +12,21 @@ import { BIOME_COLORS, PAPER } from '../render/palette'
 import { fmt } from '../render/path'
 import { asCanvas, esc, SvgContext } from '../render/svgContext'
 import { framePad } from '../render/view'
+import { mapFontFaceCss, mapFontFiles } from './fonts'
+import { rasterSizeForViewBox, resolveViewBox, scaleForViewBox, type CropRect, type ViewBox } from './renderCrop'
 
 export interface RenderOptions {
   layers?: Partial<Layers>
   /** Target output width in pixels for PNG rasterization (default 1024, clamped 256..4096). */
   maxWidth?: number
+  /** Optional rectangular crop in map coordinates (mutually exclusive with focusKingdomId). */
+  crop?: CropRect
+  /** Optional kingdom id to focus on (mutually exclusive with crop). */
+  focusKingdomId?: number
+  /** Relative margin around the focused kingdom (default 0.08). */
+  margin?: number
+  /** Embed @font-face (base64 WOFF2) inside <defs> for standalone SVG exports (default false). */
+  embedFonts?: boolean
 }
 
 function buildCoastAndLandData(w: World): { coastD: string; landD: string } {
@@ -46,13 +56,18 @@ function groupCellPolygons(w: World, colorOf: (cell: number) => string | undefin
   return out
 }
 
-/** Renders the full map sheet as a standalone vector SVG string in pure Node. */
+/** Renders the map sheet (or cropped viewBox) as a standalone vector SVG string in pure Node. */
 export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const layers: Layers = { ...DEFAULT_LAYERS, ...opts.layers }
   const pad = framePad(w, layers.frame)
   const W = w.width + 2 * pad
   const H = w.height + 2 * pad
-  const scale = opts.maxWidth ? Math.max(0.25, Math.min(4, opts.maxWidth / W)) : 1
+  const { viewBox } = resolveViewBox(w, pad, {
+    crop: opts.crop,
+    focusKingdomId: opts.focusKingdomId,
+    margin: opts.margin,
+  })
+  const scale = opts.maxWidth ? scaleForViewBox(opts.maxWidth, viewBox) : 1
 
   const { coastD, landD } = buildCoastAndLandData(w)
   const waterD = `M0 0h${fmt(w.width)}v${fmt(w.height)}h${fmt(-w.width)}Z${landD}`
@@ -99,7 +114,9 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   drawLineWork(asCanvas(svg), w, layers)
   drawAnnotations(asCanvas(svg), w, { layers, textReady: true, pad })
 
+  const fontCss = opts.embedFonts ? mapFontFaceCss() : ''
   const defs = [
+    fontCss ? `<style>${fontCss}</style>` : '',
     `<clipPath id="mcpMapClip"><rect x="0" y="0" width="${fmt(w.width)}" height="${fmt(w.height)}"/></clipPath>`,
     landD ? `<clipPath id="mcpLandClip"><path d="${landD}" clip-rule="evenodd"/></clipPath>` : '',
     layers.hatching && coastD
@@ -111,7 +128,7 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
     .join('\n')
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${fmt(W)}" height="${fmt(H)}" viewBox="${fmt(-pad)} ${fmt(-pad)} ${fmt(W)} ${fmt(H)}">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${fmt(viewBox.w)}" height="${fmt(viewBox.h)}" viewBox="${fmt(viewBox.x)} ${fmt(viewBox.y)} ${fmt(viewBox.w)} ${fmt(viewBox.h)}">
 <defs>
 ${defs}
 </defs>
@@ -121,18 +138,25 @@ ${svg.body()}
 `
 }
 
-/** Rasterizes the map to a PNG Buffer using @resvg/resvg-js. */
-export function renderWorldPng(w: World, opts: RenderOptions = {}): { png: Buffer; width: number; height: number } {
+/** Rasterizes the map (or cropped viewBox) to a PNG Buffer using @resvg/resvg-js. */
+export function renderWorldPng(
+  w: World,
+  opts: RenderOptions = {},
+): { png: Buffer; width: number; height: number; viewBox: ViewBox } {
   const layers: Layers = { ...DEFAULT_LAYERS, ...opts.layers }
   const pad = framePad(w, layers.frame)
-  const W = w.width + 2 * pad
-  const maxWidth = Math.round(Math.max(256, Math.min(4096, opts.maxWidth ?? 1024)))
-  const targetWidth = Math.min(maxWidth, Math.round(W * 2))
+  const { viewBox, cropped } = resolveViewBox(w, pad, {
+    crop: opts.crop,
+    focusKingdomId: opts.focusKingdomId,
+    margin: opts.margin,
+  })
+  const { targetWidth } = rasterSizeForViewBox(viewBox, opts.maxWidth ?? 1024, cropped)
 
-  const svg = renderWorldSvg(w, { ...opts, layers, maxWidth: targetWidth })
+  const svg = renderWorldSvg(w, { ...opts, layers, maxWidth: targetWidth, embedFonts: false })
   const resvg = new Resvg(svg, {
     fitTo: { mode: 'width', value: targetWidth },
     font: {
+      fontFiles: mapFontFiles(),
       loadSystemFonts: true,
       defaultFontFamily: 'serif',
     },
@@ -142,5 +166,6 @@ export function renderWorldPng(w: World, opts: RenderOptions = {}): { png: Buffe
     png: Buffer.from(rendered.asPng()),
     width: rendered.width,
     height: rendered.height,
+    viewBox,
   }
 }

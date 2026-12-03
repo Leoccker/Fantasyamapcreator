@@ -4,12 +4,21 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
 import { addMarker } from '../core/items'
-import type { LiveWorldEvent } from '../core/liveProtocol'
-import { parseWorld, serializeWorld } from '../core/world'
+import { changedWorldKeys, type LiveViewEvent, type LiveWorldEvent } from '../core/liveProtocol'
+import { parseWorld, serializeWorld, serializeWorldKeys } from '../core/world'
 import { LiveBridge } from './liveBridge'
 import { MapSession } from './session'
 
-async function openSse(url: string): Promise<{ nextEvent(): Promise<LiveWorldEvent>; close(): void }> {
+interface SseFrame<T = unknown> {
+  event: string
+  data: T
+}
+
+async function openSse(url: string): Promise<{
+  nextFrame(): Promise<SseFrame>
+  nextEvent(): Promise<LiveWorldEvent>
+  close(): void
+}> {
   const controller = new AbortController()
   const res = await fetch(url, { signal: controller.signal })
   if (!res.ok || !res.body) throw new Error(`SSE failed: ${res.status}`)
@@ -17,8 +26,8 @@ async function openSse(url: string): Promise<{ nextEvent(): Promise<LiveWorldEve
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  const queue: LiveWorldEvent[] = []
-  const waiters: ((ev: LiveWorldEvent) => void)[] = []
+  const queue: SseFrame[] = []
+  const waiters: ((ev: SseFrame) => void)[] = []
 
   const pump = async () => {
     try {
@@ -30,16 +39,18 @@ async function openSse(url: string): Promise<{ nextEvent(): Promise<LiveWorldEve
         while (idx !== -1) {
           const block = buffer.slice(0, idx)
           buffer = buffer.slice(idx + 2)
-          const dataLine = block
-            .split('\n')
+          const lines = block.split('\n')
+          const eventLine = lines.find((l) => l.startsWith('event:'))
+          const event = eventLine ? eventLine.slice(6).trim() : 'message'
+          const dataLine = lines
             .filter((l) => l.startsWith('data:'))
             .map((l) => l.slice(5).trim())
             .join('\n')
           if (dataLine) {
-            const parsed = JSON.parse(dataLine) as LiveWorldEvent
+            const frame: SseFrame = { event, data: JSON.parse(dataLine) }
             const waiter = waiters.shift()
-            if (waiter) waiter(parsed)
-            else queue.push(parsed)
+            if (waiter) waiter(frame)
+            else queue.push(frame)
           }
           idx = buffer.indexOf('\n\n')
         }
@@ -50,17 +61,23 @@ async function openSse(url: string): Promise<{ nextEvent(): Promise<LiveWorldEve
   }
   void pump()
 
-  return {
-    nextEvent() {
-      const queued = queue.shift()
-      if (queued) return Promise.resolve(queued)
-      return new Promise<LiveWorldEvent>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timeout waiting for SSE event')), 4000)
-        waiters.push((ev) => {
-          clearTimeout(timer)
-          resolve(ev)
-        })
+  const nextFrame = () => {
+    const queued = queue.shift()
+    if (queued) return Promise.resolve(queued)
+    return new Promise<SseFrame>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timeout waiting for SSE event')), 4000)
+      waiters.push((ev) => {
+        clearTimeout(timer)
+        resolve(ev)
       })
+    })
+  }
+
+  return {
+    nextFrame,
+    async nextEvent() {
+      const f = await nextFrame()
+      return f.data as LiveWorldEvent
     },
     close() {
       controller.abort()
@@ -75,7 +92,7 @@ describe('LiveBridge', () => {
     await Promise.all(bridges.splice(0).map((b) => b.stop()))
   })
 
-  it('enforces auth, loopback CORS, streams MCP edits via SSE, and accepts browser edits with conflict detection', async () => {
+  it('enforces auth, loopback CORS, streams MCP edits via legacy SSE, and accepts browser edits with conflict detection', async () => {
     const session = new MapSession()
     const bridge = new LiveBridge(session, 'http://localhost:5173')
     bridges.push(bridge)
@@ -99,18 +116,19 @@ describe('LiveBridge', () => {
     })
     expect(okHealth.status).toBe(200)
     expect(okHealth.headers.get('access-control-allow-origin')).toBe('http://localhost:5173')
-    expect(await okHealth.json()).toEqual({ ok: true, rev: 0, hasWorld: false, clients: 0 })
+    expect(await okHealth.json()).toEqual({ ok: true, rev: 0, hasWorld: false, clients: 0, sessionId: session.id })
 
     const evilCors = await fetch(`${status.url}/health`, {
       headers: { Authorization: `Bearer ${status.token}`, Origin: 'https://evil.example' },
     })
     expect(evilCors.headers.get('access-control-allow-origin')).toBeNull()
 
-    // 3. Connect SSE client and receive initial sync
+    // 3. Connect legacy SSE client (no delta=1) and receive initial sync
     const sse = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}`)
     try {
       const initial = await sse.nextEvent()
       expect(initial.rev).toBe(0)
+      expect(initial.sessionId).toBe(session.id)
       expect(initial.worldJson).toBeNull()
 
       // 4. MCP generates world -> pushed over SSE
@@ -119,13 +137,14 @@ describe('LiveBridge', () => {
 
       const genEv = await sse.nextEvent()
       expect(genEv.rev).toBe(1)
+      expect(genEv.sessionId).toBe(session.id)
       expect(genEv.source).toBe('mcp')
       expect(genEv.reason).toBe('generate_world')
       expect(genEv.replaced).toBe(true)
       expect(genEv.worldJson).toBeTruthy()
       expect(parseWorld(genEv.worldJson!).seed).toBe('bridge-test')
 
-      // 5. MCP edits with highlights -> pushed over SSE with highlight metadata
+      // 5. MCP edits with highlights -> legacy client still receives full worldJson
       session.edit((w) => addMarker(w, 'port', 420, 260)[0], {
         reason: 'manage_markers',
         highlights: [{ kind: 'point', x: 420, y: 260, label: 'Porto Vivo' }],
@@ -133,6 +152,8 @@ describe('LiveBridge', () => {
       const editEv = await sse.nextEvent()
       expect(editEv.rev).toBe(2)
       expect(editEv.replaced).toBe(false)
+      expect(editEv.worldJson).toBeTruthy()
+      expect(editEv.delta).toBeUndefined()
       expect(editEv.highlights).toEqual([{ kind: 'point', x: 420, y: 260, label: 'Porto Vivo' }])
 
       // 6. Browser pushes edit cleanly (matching baseRev -> conflict: false)
@@ -146,13 +167,14 @@ describe('LiveBridge', () => {
         body: JSON.stringify({
           worldJson: serializeWorld(browserEdited),
           baseRev: 2,
+          sessionId: session.id,
           clientId: 'tab-1',
           reason: 'browser_edit',
         }),
       })
       expect(pushRes.status).toBe(200)
       const pushBody = await pushRes.json()
-      expect(pushBody).toEqual({ ok: true, rev: 3, conflict: false })
+      expect(pushBody).toEqual({ ok: true, rev: 3, conflict: false, sessionId: session.id })
       expect(session.world?.markers.length).toBe(browserEdited.markers.length)
 
       // Broadcast includes clientId so tab-1 can ignore its own echo
@@ -179,10 +201,222 @@ describe('LiveBridge', () => {
         }),
       })
       const staleBody = await stalePush.json()
-      expect(staleBody).toEqual({ ok: true, rev: 5, conflict: true })
+      expect(staleBody).toEqual({ ok: true, rev: 5, conflict: true, sessionId: session.id })
     } finally {
       sse.close()
     }
+  })
+
+  it('streams deltas to ?delta=1 clients, serves GET /world resync, and validates POST /world deltas + 409 needFull', async () => {
+    const session = new MapSession()
+    const bridge = new LiveBridge(session, 'http://localhost:5173')
+    bridges.push(bridge)
+    const status = await bridge.start({ port: 0 })
+
+    const w1 = generate({ seed: 'delta-test', width: 800, height: 500, cellCount: 1000, continents: 2, waterPct: 55, kingdoms: 2 })
+    session.setWorld(w1, null, { reason: 'generate_world' })
+
+    const deltaSse = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}&delta=1&clientId=tab-delta`)
+    const legacySse = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}`)
+    try {
+      const initDelta = await deltaSse.nextEvent()
+      const initLegacy = await legacySse.nextEvent()
+      expect(initDelta.rev).toBe(1)
+      expect(initDelta.worldJson).toBeTruthy()
+      expect(initLegacy.worldJson).toBeTruthy()
+
+      // Incremental edit -> delta client gets delta only, legacy gets full worldJson
+      session.edit((w) => addMarker(w, 'city', 300, 200)[0], { reason: 'manage_markers' })
+      const evDelta = await deltaSse.nextEvent()
+      const evLegacy = await legacySse.nextEvent()
+
+      expect(evDelta.rev).toBe(2)
+      expect(evDelta.baseRev).toBe(1)
+      expect(evDelta.sessionId).toBe(session.id)
+      expect(evDelta.worldJson).toBeNull()
+      expect(Object.keys(evDelta.delta!.set).sort()).toEqual(['markers', 'nextId'])
+
+      expect(evLegacy.rev).toBe(2)
+      expect(evLegacy.worldJson).toBeTruthy()
+      expect(evLegacy.delta).toBeUndefined()
+
+      // GET /world returns full snapshot with reason: 'resync'
+      const resyncRes = await fetch(`${status.url}/world`, { headers: { Authorization: `Bearer ${status.token}` } })
+      expect(resyncRes.status).toBe(200)
+      const resyncEv = (await resyncRes.json()) as LiveWorldEvent
+      expect(resyncEv.rev).toBe(2)
+      expect(resyncEv.sessionId).toBe(session.id)
+      expect(resyncEv.reason).toBe('resync')
+      expect(resyncEv.replaced).toBe(false)
+      expect(resyncEv.worldJson).toBeTruthy()
+      expect(parseWorld(resyncEv.worldJson!).markers.length).toBe(session.world!.markers.length)
+
+      // POST /world with valid delta
+      const prevWorld = session.world!
+      const [nextWorld] = addMarker(prevWorld, 'village', 350, 220)
+      const keys = changedWorldKeys(prevWorld, nextWorld)
+      const deltaPush = await fetch(`${status.url}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          delta: { set: serializeWorldKeys(nextWorld, keys) },
+          baseRev: 2,
+          sessionId: session.id,
+          clientId: 'tab-delta',
+          reason: 'browser_edit',
+        }),
+      })
+      expect(deltaPush.status).toBe(200)
+      expect(await deltaPush.json()).toEqual({ ok: true, rev: 3, conflict: false, sessionId: session.id })
+      expect(session.world!.markers.length).toBe(nextWorld.markers.length)
+      await deltaSse.nextEvent()
+      await legacySse.nextEvent()
+
+      // POST /world with delta and stale baseRev -> 409 needFull
+      const staleDelta = await fetch(`${status.url}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          delta: { set: { nextId: session.world!.nextId + 1 } },
+          baseRev: 2,
+          sessionId: session.id,
+          clientId: 'tab-delta',
+        }),
+      })
+      expect(staleDelta.status).toBe(409)
+      expect(await staleDelta.json()).toMatchObject({ ok: false, rev: 3, conflict: true, needFull: true, sessionId: session.id })
+
+      // POST /world with delta and mismatched sessionId -> 409 needFull
+      const wrongSessionDelta = await fetch(`${status.url}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          delta: { set: { nextId: session.world!.nextId + 1 } },
+          baseRev: 3,
+          sessionId: 'other-session-id',
+          clientId: 'tab-delta',
+        }),
+      })
+      expect(wrongSessionDelta.status).toBe(409)
+      expect(await wrongSessionDelta.json()).toMatchObject({ ok: false, conflict: true, needFull: true, sessionId: session.id })
+
+      // POST /world with delta containing __proto__ or unknown key -> 400
+      const protoDelta = await fetch(`${status.url}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: `{"delta":{"set":{"__proto__":{"polluted":true}}},"baseRev":3,"sessionId":"${session.id}"}`,
+      })
+      expect(protoDelta.status).toBe(400)
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+      // Replaced world sends full worldJson even to delta client
+      const w2 = generate({ seed: 'delta-test-2', width: 800, height: 500, cellCount: 1000, continents: 2, waterPct: 55, kingdoms: 1 })
+      session.setWorld(w2, null, { reason: 'generate_world' })
+      const replacedEv = await deltaSse.nextEvent()
+      expect(replacedEv.replaced).toBe(true)
+      expect(replacedEv.worldJson).toBeTruthy()
+      expect(replacedEv.delta).toBeUndefined()
+    } finally {
+      deltaSse.close()
+      legacySse.close()
+    }
+  })
+
+  it('handles POST /view validation, SSE view delivery, selection reset on replaced, and cleanup on disconnect', async () => {
+    const session = new MapSession()
+    const bridge = new LiveBridge(session, 'http://localhost:5173')
+    bridges.push(bridge)
+    const status = await bridge.start({ port: 0 })
+
+    const w1 = generate({ seed: 'view-test', width: 800, height: 500, cellCount: 1000, continents: 2, waterPct: 55, kingdoms: 2 })
+    session.setWorld(w1, null, { reason: 'generate_world' })
+    const marker = w1.markers[0]
+
+    const sseA = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}&delta=1&clientId=tab-a`)
+    const sseB = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}&delta=1&clientId=tab-b`)
+    try {
+      await sseA.nextEvent()
+      await sseB.nextEvent()
+
+      // Valid POST /view
+      const okView = await fetch(`${status.url}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          clientId: 'tab-a',
+          mapRev: 1,
+          selection: { type: 'marker', id: marker.id },
+          layers: { rivers: true, grid: true, tint: false },
+        }),
+      })
+      expect(okView.status).toBe(200)
+      expect(bridge.getView('tab-a')).toMatchObject({
+        clientId: 'tab-a',
+        mapRev: 1,
+        selection: { type: 'marker', id: marker.id },
+        layers: { rivers: true, grid: true, tint: false },
+      })
+      expect(bridge.getView()?.clientId).toBe('tab-a')
+
+      // Invalid POST /view payloads -> 400
+      const invalidCases = [
+        { clientId: '', selection: null, layers: {} },
+        { clientId: 'tab-a', selection: { type: 'dragon', id: 1 }, layers: {} },
+        { clientId: 'tab-a', selection: { type: 'marker', id: 0 }, layers: {} },
+        { clientId: 'tab-a', selection: null, layers: { unknownLayer: true } },
+        { clientId: 'tab-a', selection: null, layers: { rivers: 'yes' } },
+      ]
+      for (const payload of invalidCases) {
+        const res = await fetch(`${status.url}/view`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+          body: JSON.stringify(payload),
+        })
+        expect(res.status).toBe(400)
+      }
+
+      // Targeted sendView only delivers to tab-a
+      const deliveredOne = bridge.sendView({ targetClientId: 'tab-a', layers: { tint: true } })
+      expect(deliveredOne).toBe(1)
+      const viewFrame = await sseA.nextFrame()
+      expect(viewFrame.event).toBe('view')
+      expect(viewFrame.data as LiveViewEvent).toEqual({
+        sessionId: session.id,
+        targetClientId: 'tab-a',
+        layers: { tint: true },
+      })
+      expect(bridge.getView('tab-a')?.layers.tint).toBe(true)
+
+      // Broadcast sendView delivers to both tabs
+      const deliveredAll = bridge.sendView({ selection: null })
+      expect(deliveredAll).toBe(2)
+      expect((await sseA.nextFrame()).event).toBe('view')
+      expect((await sseB.nextFrame()).event).toBe('view')
+
+      // Re-select marker, then replace world -> selection cleared on stored view
+      await fetch(`${status.url}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          clientId: 'tab-a',
+          mapRev: 1,
+          selection: { type: 'marker', id: marker.id },
+          layers: { rivers: true },
+        }),
+      })
+      const w2 = generate({ seed: 'view-test-2', width: 800, height: 500, cellCount: 1000, continents: 2, waterPct: 55, kingdoms: 1 })
+      session.setWorld(w2, null, { reason: 'generate_world' })
+      await sseA.nextEvent()
+      await sseB.nextEvent()
+      expect(bridge.getView('tab-a')?.selection).toBeNull()
+    } finally {
+      sseA.close()
+      sseB.close()
+    }
+
+    // Closing SSE removes client's view record
+    await new Promise((r) => setTimeout(r, 50))
+    expect(bridge.getView('tab-a')).toBeNull()
   })
 
   it('publishes discovery metadata, resolves waitForClient when a tab connects, and cleans up on stop', async () => {

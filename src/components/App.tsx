@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
 import { generateGazetteer } from '../core/gazetteer'
@@ -8,13 +8,13 @@ import { generateFromMask } from '../core/importMask'
 import type { PlaceCategory } from '../core/icons'
 import { addIcon, addState, findItem, hasHandEdits, itemCenter, itemExists, patchItem, removeIcon, removeItem, rerollStateNames, type Sel } from '../core/items'
 import { generateKingdoms } from '../core/kingdoms'
-import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveWorldEvent } from '../core/liveProtocol'
+import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveViewEvent, type LiveWorldEvent } from '../core/liveProtocol'
 import { radiusDefault, radiusMax, scaleRadius, sizeById, sizeOfWorld } from '../core/mapSize'
 import { measurePath, type MeasurePoint } from '../core/measure'
 import { generatePlaces } from '../core/places'
 import { generateAllRoutes } from '../core/routes'
 import { patchSettings } from '../core/settings'
-import { LIMITS, parseWorld, ROUTE_KIND_NAMES, serializeWorld, type World } from '../core/world'
+import { LIMITS, parseWorld, parseWorldObject, ROUTE_KIND_NAMES, serializeWorld, type World } from '../core/world'
 import { DEFAULT_LAYERS, type Layers } from '../render/draw'
 import { renderPng } from '../render/renderer'
 import { BiomeLegend } from './BiomeLegend'
@@ -32,7 +32,8 @@ import { isTyping } from './dom'
 import { fileToIconSrc, iconName } from './iconUpload'
 import { svgToLandMask } from './svgRaster'
 import { bootFromAutosave, browserStorage, useAutosave } from './useAutosave'
-import { useLiveSync } from './useLiveSync'
+import { useLiveSync, type LiveSyncController } from './useLiveSync'
+import { useLiveView } from './useLiveView'
 import type { Tool } from './tools'
 import type { Focus, RouteCommand } from './useMapInteraction'
 
@@ -133,17 +134,19 @@ export function App() {
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
   // Every history change goes with a setWorld, which re-renders the undo/redo buttons.
   const [history] = useState(() => createHistory<World>())
-  // An action (generate/import) waiting for the user to confirm discarding hand edits.
-  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null)
+  // An action (generate/import/sync) waiting for the user to confirm discarding hand edits.
+  const [pendingDiscard, setPendingDiscard] = useState<{ onConfirm(): void; onCancel?(): void } | null>(null)
+  const liveSyncRef = useRef<LiveSyncController | null>(null)
+  const remoteViewRef = useRef<(ev: LiveViewEvent) => void>(() => {})
 
   const say = (text: string, error = false) => setStatus({ text, error })
   const autosave = useAutosave(storage, world, edited, initial.canSave)
 
   /** Applies an incoming World update pushed by the MCP live-preview bridge; undoable via the app's history. */
-  function applyRemoteWorld(ev: LiveWorldEvent, follow: boolean) {
-    if (!ev.worldJson) return
+  function applyRemoteWorld(ev: LiveWorldEvent, follow: boolean, worldObj?: Record<string, unknown>) {
+    if (!worldObj && !ev.worldJson) return
     try {
-      const parsed = parseWorld(ev.worldJson)
+      const parsed = worldObj ? parseWorldObject(worldObj) : parseWorld(ev.worldJson!)
       const apply = () => {
         const prev = worldRef.current
         const merged = reuseUnchangedWorldData(prev, parsed)
@@ -154,7 +157,11 @@ export function App() {
         setWorld(merged)
         if (ev.replaced || merged.points !== prev.points || merged.seed !== prev.seed) {
           setForm(toForm(merged))
+          setSelection(null)
+        } else {
+          setSelection((sel) => (itemExists(merged, sel) ? sel : null))
         }
+        liveSyncRef.current?.markApplied(ev.rev, merged)
         const highlights = ev.highlights ?? []
         say(describeLiveReason(ev.reason, highlights.at(-1)))
         if (highlights.length) {
@@ -166,7 +173,19 @@ export function App() {
         }
       }
       if (ev.reason === 'sync' && (edited.current || hasHandEdits(worldRef.current))) {
-        setPendingDiscard(() => apply)
+        liveSyncRef.current?.pause()
+        setPendingDiscard({
+          onConfirm: () => {
+            apply()
+            liveSyncRef.current?.discardQueued()
+            liveSyncRef.current?.resume()
+          },
+          onCancel: () => {
+            liveSyncRef.current?.pushWorld(worldRef.current, 'browser_keep')
+            liveSyncRef.current?.resume()
+            say('Edições locais mantidas.')
+          },
+        })
       } else {
         apply()
       }
@@ -177,9 +196,22 @@ export function App() {
 
   const liveSync = useLiveSync({
     onRemoteWorld: applyRemoteWorld,
+    onRemoteView: (ev) => remoteViewRef.current(ev),
     onConflict: (msg) => say(msg, true),
     getCurrentWorld: () => worldRef.current,
   })
+  liveSyncRef.current = liveSync
+
+  const handleRemoteView = useLiveView({
+    worldRef,
+    selection,
+    layers,
+    connected: liveSync.state === 'connected',
+    pushView: liveSync.pushView,
+    setSelection,
+    setLayers,
+  })
+  remoteViewRef.current = handleRemoteView
 
   /** Replaces the map with a new one (generate/import): history belongs to the old map. */
   function show(w: World) {
@@ -200,7 +232,11 @@ export function App() {
    * Display settings don't count: a new map keeps them.
    */
   function unlessEdited(action: () => void) {
-    if (edited.current || hasHandEdits(world)) setPendingDiscard(() => action)
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    if (edited.current || hasHandEdits(world)) setPendingDiscard({ onConfirm: action })
     else action()
   }
 
@@ -298,18 +334,20 @@ export function App() {
     liveSync.pushWorld(w, 'browser_redo')
   }
 
+  const onUndoRedoKey = useEffectEvent((e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || isTyping(e.target)) return
+    const k = e.key.toLowerCase()
+    if (k === 'z' && !e.shiftKey) undo()
+    else if ((k === 'z' && e.shiftKey) || k === 'y') redo()
+    else return
+    e.preventDefault()
+  })
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || isTyping(e.target)) return
-      const k = e.key.toLowerCase()
-      if (k === 'z' && !e.shiftKey) undo()
-      else if ((k === 'z' && e.shiftKey) || k === 'y') redo()
-      else return
-      e.preventDefault()
-    }
+    const onKey = (e: KeyboardEvent) => onUndoRedoKey(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   function regenerate(f: GenForm) {
     unlessEdited(() => {
@@ -429,10 +467,15 @@ export function App() {
         {pendingDiscard && (
           <ConfirmDiscard
             onConfirm={() => {
+              const action = pendingDiscard
               setPendingDiscard(null)
-              pendingDiscard()
+              action.onConfirm()
             }}
-            onCancel={() => setPendingDiscard(null)}
+            onCancel={() => {
+              const action = pendingDiscard
+              setPendingDiscard(null)
+              action.onCancel?.()
+            }}
           />
         )}
       </div>

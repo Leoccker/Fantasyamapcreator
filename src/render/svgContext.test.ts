@@ -164,4 +164,28 @@ describe('gravador SVG', () => {
     drawAnnotations(asCanvas(off), withManual, { layers: { ...DEFAULT_LAYERS, rivers: false }, textReady: true, pad: 0, selection: riverSel })
     expect(off.body()).not.toContain(`stroke="${RIVER}"`)
   })
+
+  it('deduplica imagens iguais em <defs> e referencia com <use> no corpo', () => {
+    const s = new SvgContext()
+    const c = asCanvas(s)
+    const iconA = { src: 'data:image/png;base64,AAAA' } as HTMLImageElement
+    const iconB = { src: 'data:image/png;base64,BBBB' } as HTMLImageElement
+
+    c.drawImage(iconA, 10, 20, 24, 24)
+    c.globalAlpha = 0.5
+    c.drawImage(iconA, 80, 90, 24, 24)
+    c.globalAlpha = 1
+    c.drawImage(iconB, 120, 40, 24, 24)
+
+    const defs = s.defsXml()
+    const body = s.body()
+    expect(tags(defs, /<image id="img\d+"/g)).toBe(2)
+    expect(defs).toContain('<image id="img0" width="24" height="24" xlink:href="data:image/png;base64,AAAA"/>')
+    expect(defs).toContain('<image id="img1" width="24" height="24" xlink:href="data:image/png;base64,BBBB"/>')
+    expect(tags(body, /<use /g)).toBe(3)
+    expect(body).toContain('<use xlink:href="#img0" x="10" y="20"/>')
+    expect(body).toContain('<use xlink:href="#img0" x="80" y="90" opacity="0.5"/>')
+    expect(body).toContain('<use xlink:href="#img1" x="120" y="40"/>')
+    expect(body).not.toContain('<image ')
+  })
 })

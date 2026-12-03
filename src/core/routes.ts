@@ -119,6 +119,17 @@ function touchesLand(w: World, mesh: Mesh, cell: number): boolean {
   return false
 }
 
+/** Fator multiplicativo de custo por passo terrestre na célula (penaliza montanhas altas). */
+export function landStepFactor(w: World, cell: number): number {
+  const alt = relAltitude(w.elevation[cell], w.seaLevel)
+  return 1 + MOUNTAIN_COST * alt * alt
+}
+
+/** Fator multiplicativo de custo por passo marítimo na célula (leve folga da costa). */
+export function seaStepFactor(w: World, mesh: Mesh, cell: number): number {
+  return touchesLand(w, mesh, cell) ? SHORE_COST : 1
+}
+
 /** A* determinístico sobre a malha de Voronoi (MinHeap desempata por índice). Retorna células ou null. */
 export function findCellPath(
   w: World,
@@ -159,13 +170,7 @@ export function findCellPath(
     for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
       const j = mesh.nIdx[e]
       if (done[j] || !ok(j)) continue
-      let factor = 1
-      if (mode === 'land') {
-        const alt = relAltitude(w.elevation[j], w.seaLevel)
-        factor = 1 + MOUNTAIN_COST * alt * alt
-      } else if (touchesLand(w, mesh, j)) {
-        factor = SHORE_COST
-      }
+      let factor = mode === 'land' ? landStepFactor(w, j) : seaStepFactor(w, mesh, j)
       if (usedEdges?.has(edgeKey(i, j, n))) factor *= SHARED_EDGE_FACTOR
       const ng = gScore[i] + cellDist(w.points, i, j) * factor
       if (ng < gScore[j]) {
@@ -507,7 +512,7 @@ export function generateSeaRoutes(w: World): World {
         for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
           const j = mesh.nIdx[e]
           if (done[j] || isLand(w, j)) continue
-          let factor = touchesLand(w, mesh, j) ? SHORE_COST : 1
+          let factor = seaStepFactor(w, mesh, j)
           if (usedEdges.has(edgeKey(i, j, n))) factor *= SHARED_EDGE_FACTOR
           const nc = cost[i] + cellDist(w.points, i, j) * factor
           if (nc < cost[j]) {

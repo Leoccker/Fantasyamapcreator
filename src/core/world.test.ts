@@ -4,7 +4,7 @@ import { DEFAULT_SETTINGS, patchSettings } from './settings'
 import { generate } from './generate'
 import { addIcon, addLabel, addMarker, addRiver, addRoute, patchItem } from './items'
 import { generateRoads } from './routes'
-import { parseWorld, serializeWorld, TEXT_LIMITS, WORLD_VERSION, WorldParseError } from './world'
+import { parseWorld, parseWorldObject, serializeWorld, serializeWorldKeys, TEXT_LIMITS, toSerializable, WORLD_VERSION, WorldParseError } from './world'
 
 const small = { seed: 'teste', width: 400, height: 300, continents: 2, waterPct: 60, cellCount: 1500 }
 
@@ -12,6 +12,27 @@ describe('serialização', () => {
   it('save -> load devolve o mesmo mundo', () => {
     const w = generate(small)
     expect(parseWorld(serializeWorld(w))).toEqual(w)
+  })
+
+  it('toSerializable, parseWorldObject e serializeWorldKeys são equivalentes a serializeWorld/parseWorld', () => {
+    const baseWorld = generate({ ...small, kingdoms: 2 })
+    const [withMarker] = addMarker(baseWorld, 'city', 120, 90)
+    const obj = toSerializable(withMarker)
+    expect(JSON.stringify(obj)).toBe(serializeWorld(withMarker))
+    expect(parseWorldObject(obj)).toEqual(withMarker)
+
+    const partial = serializeWorldKeys(withMarker, ['elevation', 'biome', 'biomeOverride', 'stateId', 'markers', 'nextId', 'settings'])
+    expect(Object.keys(partial)).toEqual(['elevation', 'biome', 'biomeOverride', 'stateId', 'markers', 'nextId', 'settings'])
+    expect(partial.elevation).toEqual(obj.elevation)
+    expect(partial.biome).toEqual(obj.biome)
+    expect(partial.biomeOverride).toEqual(obj.biomeOverride)
+    expect(partial.stateId).toEqual(obj.stateId)
+    expect(partial.markers).toEqual(obj.markers)
+    expect(partial.nextId).toBe(withMarker.nextId)
+    expect(partial.settings).toEqual(obj.settings)
+
+    const merged = { ...toSerializable(baseWorld), ...serializeWorldKeys(withMarker, ['markers', 'nextId']) }
+    expect(parseWorldObject(merged)).toEqual(withMarker)
   })
 
   it('biomas escolhidos para a geração sobrevivem a save -> load e regeram o mesmo mapa', () => {

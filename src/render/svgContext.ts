@@ -52,6 +52,7 @@ export class SvgContext implements DrawState {
 
   private out: string[] = []
   private defs: string[] = []
+  private imageDefs = new Map<string, string>()
   private stack: DrawState[] = []
   private path = new PathData()
 
@@ -64,7 +65,7 @@ export class SvgContext implements DrawState {
   body(): string {
     return this.out.join('\n') + '</g>'.repeat(this.groups + this.stack.reduce((n, s) => n + s.groups, 0))
   }
-  /** <clipPath> definitions the body refers to. */
+  /** <clipPath> and deduplicated <image> definitions the body refers to. */
   defsXml(): string {
     return this.defs.join('\n')
   }
@@ -165,8 +166,16 @@ export class SvgContext implements DrawState {
     return { width }
   }
   drawImage(img: HTMLImageElement, x: number, y: number, w: number, h: number) {
-    // shortcut: each marker repeats its icon's data URL; use <defs> + <use> if maps with many uploaded-icon markers get heavy.
-    this.out.push(`<image xlink:href="${esc(img.src)}" ${this.box(x, y, w, h)}${this.globalAlpha < 1 ? ` opacity="${this.globalAlpha}"` : ''}/>`)
+    const fw = fmt(w)
+    const fh = fmt(h)
+    const key = `${img.src}|${fw}|${fh}`
+    let id = this.imageDefs.get(key)
+    if (!id) {
+      id = `img${this.imageDefs.size}`
+      this.imageDefs.set(key, id)
+      this.defs.push(`<image id="${id}" width="${fw}" height="${fh}" xlink:href="${esc(img.src)}"/>`)
+    }
+    this.out.push(`<use xlink:href="#${id}" x="${fmt(x)}" y="${fmt(y)}"${this.globalAlpha < 1 ? ` opacity="${this.globalAlpha}"` : ''}/>`)
   }
 
   private group(attrs: string) {

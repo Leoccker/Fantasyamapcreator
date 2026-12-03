@@ -1,20 +1,11 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseWorld } from '../core/world'
 import { RIVER } from '../render/palette'
-import { createMapMcpServer } from './server'
 import { resolveSafePath } from './session'
-
-function parseTextContent(result: Awaited<ReturnType<Client['callTool']>>) {
-  const content = result.content as { type: string; text?: string }[]
-  const text = content.find((c) => c.type === 'text')?.text
-  expect(text).toBeDefined()
-  return JSON.parse(text!)
-}
+import { parseTextContent, setupClient } from './testHarness'
 
 describe('MCP server end-to-end', () => {
   const tempDirs: string[] = []
@@ -23,32 +14,30 @@ describe('MCP server end-to-end', () => {
     await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
   })
 
-  async function setupClient(workdir?: string) {
-    const { server, session, liveBridge } = createMapMcpServer({ workdir })
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-    const client = new Client({ name: 'test-client', version: '0.1.0' })
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
-    return { client, server, session, liveBridge }
-  }
-
-  it('exposes all 18 tools and runs a full worldbuilding workflow', async () => {
+  it('exposes all 24 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
 
     const { tools } = await client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual([
+      'audit_layout',
       'brush_stroke',
+      'editor_view',
       'find_locations',
       'generate_world',
+      'import_svg_outline',
       'inspect_world',
       'live_preview',
       'load_world',
+      'manage_icons',
       'manage_kingdoms',
       'manage_labels',
       'manage_markers',
       'manage_rivers',
       'manage_routes',
+      'measure_route',
+      'query_places',
       'regenerate_kingdoms',
       'regenerate_places',
       'render_preview',
@@ -57,6 +46,12 @@ describe('MCP server end-to-end', () => {
       'undo_redo',
       'update_settings',
     ])
+
+    const { resources } = await client.listResources()
+    expect(resources.map((r) => r.uri).sort()).toEqual(['world://gazetteer.md', 'world://summary'])
+
+    const { prompts } = await client.listPrompts()
+    expect(prompts.map((p) => p.name).sort()).toEqual(['audit_and_fix_layout', 'enrich_lore', 'populate_kingdom'])
 
     // Calling inspect_world without a world returns an MCP tool error.
     const emptyRes = await client.callTool({ name: 'inspect_world', arguments: {} })

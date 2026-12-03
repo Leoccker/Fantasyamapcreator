@@ -1,57 +1,119 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
-import type { LiveWorldEvent } from '../core/liveProtocol'
-import { queueLocalPush, receiveRemoteEvent, resumeSync, type LiveSyncBuffer } from './useLiveSync'
+import { addLabel, addMarker } from '../core/items'
+import { changedWorldKeys, type LiveWorldEvent } from '../core/liveProtocol'
+import { parseWorldObject, serializeWorld, serializeWorldKeys, type World } from '../core/world'
+import {
+  applyRemoteEvent,
+  beginPush,
+  buildLiveStreamUrl,
+  completePush,
+  createLiveSyncState,
+  markApplied,
+  pauseSync,
+  queuePush,
+  resumeSync,
+} from './useLiveSync'
 
 const world = generate({ seed: 'sync-test', width: 800, height: 500, continents: 2, waterPct: 55, cellCount: 1000, kingdoms: 1 })
 
-const remoteEvent = (rev: number): LiveWorldEvent => ({
+const fullEvent = (w: World, rev: number): LiveWorldEvent => ({
   rev,
+  baseRev: null,
+  sessionId: 'sess-a',
   source: 'mcp',
   reason: 'manage_markers',
   replaced: false,
-  worldJson: '{"placeholder":true}',
+  worldJson: serializeWorld(w),
 })
 
-describe('useLiveSync pause/resume buffer', () => {
-  it('pushes local edits on resume, drops held-back remote updates, and keeps pre-pause rev for conflict detection', () => {
-    const buf: LiveSyncBuffer = { rev: 3, paused: true, pendingRemote: null, queuedPush: null }
+const deltaEvent = (prev: World, next: World, rev: number, baseRev: number): LiveWorldEvent => ({
+  rev,
+  baseRev,
+  sessionId: 'sess-a',
+  source: 'mcp',
+  reason: 'manage_markers',
+  replaced: false,
+  worldJson: null,
+  delta: { set: serializeWorldKeys(next, changedWorldKeys(prev, next)) },
+})
 
-    expect(receiveRemoteEvent(buf, remoteEvent(4), 'tab-1')).toBe('queued')
-    expect(buf.rev).toBe(3)
-    expect(buf.pendingRemote?.rev).toBe(4)
-
-    expect(queueLocalPush(buf, world, 'browser_edit')).toBe(false)
-    expect(buf.queuedPush?.world).toBe(world)
-
-    const resumed = resumeSync(buf)
-    expect(resumed).toEqual({ action: 'push' })
-    expect(buf.paused).toBe(false)
-    expect(buf.pendingRemote).toBeNull()
-    expect(buf.rev).toBe(3) // stale vs server rev 4 so the server reports a conflict
-    expect(buf.queuedPush?.world).toBe(world)
+describe('useLiveSync state & stream helpers', () => {
+  it('builds SSE URL with token, delta=1, and clientId', () => {
+    const url = buildLiveStreamUrl('http://127.0.0.1:4175/', 'tok+1', 'tab-abc')
+    expect(url).toBe('http://127.0.0.1:4175/events?token=tok%2B1&delta=1&clientId=tab-abc')
   })
 
-  it('applies the held-back remote update and advances rev when no local edit happened during pause', () => {
-    const buf: LiveSyncBuffer = { rev: 3, paused: true, pendingRemote: null, queuedPush: null }
-    const ev = remoteEvent(5)
+  it('pushes local edits on resume, drops held-back remote updates, and keeps pre-pause uiRev for conflict detection', () => {
+    const state = createLiveSyncState()
+    applyRemoteEvent(state, fullEvent(world, 3), 'tab-1')
+    markApplied(state, 3, world)
+    pauseSync(state)
 
-    expect(receiveRemoteEvent(buf, ev, 'tab-1')).toBe('queued')
-    expect(buf.rev).toBe(3)
+    const [remoteW] = addMarker(world, 'city', 200, 150)
+    expect(applyRemoteEvent(state, deltaEvent(world, remoteW, 4, 3), 'tab-1')).toEqual({ kind: 'queued', pendingCount: 1 })
+    expect(state.uiRev).toBe(3)
+    expect(state.mirror.rev).toBe(4)
 
-    const resumed = resumeSync(buf)
-    expect(resumed).toEqual({ action: 'apply', event: ev })
-    expect(buf.paused).toBe(false)
-    expect(buf.rev).toBe(5)
-    expect(buf.pendingRemote).toBeNull()
+    const [localW] = addLabel(world, 300, 200)
+    expect(queuePush(state, localW, 'browser_edit')).toBe(false)
+    expect(state.queuedPush?.world).toBe(localW)
+
+    expect(resumeSync(state)).toEqual({ action: 'push' })
+    expect(state.paused).toBe(false)
+    expect(state.pendingCount).toBe(0)
+    expect(state.uiRev).toBe(3) // stale vs server rev 4 so the server reports a conflict
+
+    const firstTry = beginPush(state, 'tab-1')
+    expect(firstTry?.baseRev).toBe(3)
+    expect(firstTry?.sentFull).toBe(false)
+
+    // Server replies 409 needFull -> client retries full with the exact same baseRev (3)
+    const retry = completePush(state, 'tab-1', {
+      status: 409,
+      response: { ok: false, rev: 4, conflict: true, needFull: true, sessionId: 'sess-a' },
+    })
+    expect(retry.kind).toBe('retryFull')
+    if (retry.kind === 'retryFull') {
+      expect(retry.payload.baseRev).toBe(3)
+      expect(retry.payload.sentFull).toBe(true)
+    }
+  })
+
+  it('applies consolidated held-back deltas on resume when no local edit happened during pause', () => {
+    const state = createLiveSyncState()
+    applyRemoteEvent(state, fullEvent(world, 3), 'tab-1')
+    markApplied(state, 3, world)
+    pauseSync(state)
+
+    const [w4] = addMarker(world, 'port', 220, 180)
+    const [w5] = addLabel(w4, 340, 210)
+    expect(applyRemoteEvent(state, deltaEvent(world, w4, 4, 3), 'tab-1')).toEqual({ kind: 'queued', pendingCount: 1 })
+    expect(applyRemoteEvent(state, deltaEvent(w4, w5, 5, 4), 'tab-1')).toEqual({ kind: 'queued', pendingCount: 2 })
+    expect(state.uiRev).toBe(3)
+
+    const resumed = resumeSync(state)
+    expect(resumed.action).toBe('apply')
+    if (resumed.action === 'apply') {
+      expect(resumed.event.rev).toBe(5)
+      expect(parseWorldObject(resumed.worldObj)).toEqual(w5)
+      markApplied(state, 5, w5)
+    }
+    expect(state.paused).toBe(false)
+    expect(state.uiRev).toBe(5)
+    expect(state.pendingCount).toBe(0)
   })
 
   it('queues and pushes local edits on resume even when no remote event arrived during pause', () => {
-    const buf: LiveSyncBuffer = { rev: 3, paused: true, pendingRemote: null, queuedPush: null }
+    const state = createLiveSyncState()
+    applyRemoteEvent(state, fullEvent(world, 3), 'tab-1')
+    markApplied(state, 3, world)
+    pauseSync(state)
 
-    expect(queueLocalPush(buf, world, 'browser_edit')).toBe(false)
-    expect(resumeSync(buf)).toEqual({ action: 'push' })
-    expect(buf.rev).toBe(3)
-    expect(buf.queuedPush?.world).toBe(world)
+    const [edited] = addMarker(world, 'castle', 180, 140)
+    expect(queuePush(state, edited, 'browser_edit')).toBe(false)
+    expect(resumeSync(state)).toEqual({ action: 'push' })
+    expect(state.uiRev).toBe(3)
+    expect(state.queuedPush?.world).toBe(edited)
   })
 })

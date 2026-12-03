@@ -26,7 +26,8 @@ import {
   type World,
 } from './world'
 
-export type Sel = { type: 'state' | 'marker' | 'label' | 'route' | 'river'; id: number }
+export const SEL_TYPES = ['state', 'marker', 'label', 'route', 'river'] as const
+export type Sel = { type: (typeof SEL_TYPES)[number]; id: number }
 
 /** Marker icon size in map units. */
 export const MARKER_SIZE = 12
