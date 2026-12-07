@@ -49,7 +49,11 @@ export interface MapInteractionOptions {
   onRiverDraft?(pointCount: number): void
   /** Comando disparado pelos botões Concluir/Cancelar da ferramenta de rios. */
   riverCommand?: RouteCommand | null
+  /** Botão direito com Selecionar ou Navegar: pede o menu "adicionar aqui" (ponto no mapa + posição na tela); null fecha. */
+  onAddMenu?(at: AddMenuAt | null): void
 }
+
+export type AddMenuAt = { x: number; y: number; px: number; py: number }
 
 const WHEEL_ZOOM = 0.0015 // zoom per wheel pixel
 const LINE_PX = 33 // Firefox reports mouse wheel notches in lines (deltaMode 1)
@@ -190,6 +194,8 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       const r = canvas.getBoundingClientRect()
       return { px: e.clientX - r.left, py: e.clientY - r.top, w: r.width, h: r.height }
     }
+    // A click on the frame margin or beside the sheet must not create an item off the map.
+    const onSheet = (x: number, y: number) => x >= 0 && y >= 0 && x <= live.current.world.width && y <= live.current.world.height
     const toWorld = (e: PointerEvent) => {
       const { world, pad } = live.current
       const { px, py, w, h } = local(e)
@@ -276,6 +282,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       e.preventDefault()
       const dy = e.deltaY * (e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? PAGE_PX : 1)
       const { px, py } = local(e)
+      live.current.onAddMenu?.(null)
       zoomBy(Math.exp(-dy * WHEEL_ZOOM), px, py)
       redraw()
     }
@@ -284,12 +291,19 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       if (button !== -1) return // a gesture is already running
       // preventDefault below also cancels the browser's focus-on-click, so focus explicitly: map keys need it.
       canvas.focus({ preventScroll: true })
+      live.current.onAddMenu?.(null)
       const def = toolDef(live.current.tool)
       if (e.button === 1 || (e.button === 0 && (space || def.kind === 'view'))) {
         e.preventDefault() // no middle-button autoscroll
         pan = { x: e.clientX, y: e.clientY }
       } else if (def.kind === 'measure' && e.button === 2 && !space) {
         syncMeasure([], null, false)
+        return
+      } else if ((def.kind === 'select' || def.kind === 'view') && e.button === 2 && !space) {
+        const [x, y] = toWorld(e)
+        const { px, py } = local(e)
+        e.preventDefault() // no click-focus on the canvas, which would steal focus from the menu
+        if (onSheet(x, y)) live.current.onAddMenu?.({ x, y, px, py })
         return
       } else if (def.kind === 'route' && e.button === 2 && !space) {
         routeDraft.cancel()
@@ -310,9 +324,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
           const { px, py } = local(e)
           riverDraft.click(x, y, px, py)
         }
-        // A click on the frame margin or beside the sheet must not create an item off the map.
-        else if (def.kind === 'place' && x >= 0 && y >= 0 && x <= live.current.world.width && y <= live.current.world.height)
-          placeItem(env, def.place, x, y)
+        else if (def.kind === 'place' && onSheet(x, y)) placeItem(env, def.place, x, y)
         if (!gesture) return refresh(e) // a click with nothing to drag
       } else return
       button = e.button
@@ -412,7 +424,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       [canvas, 'pointercancel', onUp as EventListener],
       [canvas, 'pointerleave', onLeave],
       [canvas, 'keydown', onCanvasKey as EventListener],
-      [canvas, 'contextmenu', (e) => e.preventDefault()], // right button erases/shrinks or clears ruler
+      [canvas, 'contextmenu', (e) => e.preventDefault()], // right button erases/shrinks, clears drafts or opens the add menu
       [window, 'keydown', onSpace as EventListener],
       [window, 'keyup', onSpace as EventListener],
       [window, 'blur', onBlur],
