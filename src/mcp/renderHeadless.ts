@@ -1,7 +1,7 @@
 // Headless pure-SVG + PNG map renderer for Node (no DOM / browser required).
 // Reuses the app's exact line work (coast, rivers, relief, borders) and annotations (grid, markers, labels,
 // scale bar, compass, frame) via SvgContext, plus vector polygon fills for sea, land, biomes and kingdom tints.
-import { Resvg } from '@resvg/resvg-js'
+import { renderAsync, Resvg, type RenderedImage, type ResvgRenderOptions } from '@resvg/resvg-js'
 import type { LandBiome } from '../core/biomes'
 import { getMesh, isLand } from '../core/mesh'
 import type { World } from '../core/world'
@@ -27,6 +27,8 @@ export interface RenderOptions {
   margin?: number
   /** Embed @font-face (base64 WOFF2) inside <defs> for standalone SVG exports (default false). */
   embedFonts?: boolean
+  /** Scan host system fonts during PNG rasterization (default true; hosted mode passes false). */
+  systemFonts?: boolean
 }
 
 function buildCoastAndLandData(w: World): { coastD: string; landD: string } {
@@ -138,11 +140,7 @@ ${svg.body()}
 `
 }
 
-/** Rasterizes the map (or cropped viewBox) to a PNG Buffer using @resvg/resvg-js. */
-export function renderWorldPng(
-  w: World,
-  opts: RenderOptions = {},
-): { png: Buffer; width: number; height: number; viewBox: ViewBox } {
+function preparePng(w: World, opts: RenderOptions): { svg: string; resvgOpts: ResvgRenderOptions; viewBox: ViewBox } {
   const layers: Layers = { ...DEFAULT_LAYERS, ...opts.layers }
   const pad = framePad(w, layers.frame)
   const { viewBox, cropped } = resolveViewBox(w, pad, {
@@ -153,19 +151,36 @@ export function renderWorldPng(
   const { targetWidth } = rasterSizeForViewBox(viewBox, opts.maxWidth ?? 1024, cropped)
 
   const svg = renderWorldSvg(w, { ...opts, layers, maxWidth: targetWidth, embedFonts: false })
-  const resvg = new Resvg(svg, {
+  const resvgOpts: ResvgRenderOptions = {
     fitTo: { mode: 'width', value: targetWidth },
     font: {
       fontFiles: mapFontFiles(),
-      loadSystemFonts: true,
+      loadSystemFonts: opts.systemFonts ?? true,
       defaultFontFamily: 'serif',
     },
-  })
-  const rendered = resvg.render()
-  return {
-    png: Buffer.from(rendered.asPng()),
-    width: rendered.width,
-    height: rendered.height,
-    viewBox,
   }
+  return { svg, resvgOpts, viewBox }
+}
+
+export interface PngResult {
+  png: Buffer
+  width: number
+  height: number
+  viewBox: ViewBox
+}
+
+function pngResult(rendered: RenderedImage, viewBox: ViewBox): PngResult {
+  return { png: Buffer.from(rendered.asPng()), width: rendered.width, height: rendered.height, viewBox }
+}
+
+/** Rasterizes the map (or cropped viewBox) to a PNG Buffer using @resvg/resvg-js. */
+export function renderWorldPng(w: World, opts: RenderOptions = {}): PngResult {
+  const { svg, resvgOpts, viewBox } = preparePng(w, opts)
+  return pngResult(new Resvg(svg, resvgOpts).render(), viewBox)
+}
+
+/** Same as renderWorldPng, but rasterizes on the libuv pool so the event loop stays free (hosted mode). */
+export async function renderWorldPngAsync(w: World, opts: RenderOptions = {}): Promise<PngResult> {
+  const { svg, resvgOpts, viewBox } = preparePng(w, opts)
+  return pngResult(await renderAsync(svg, resvgOpts), viewBox)
 }

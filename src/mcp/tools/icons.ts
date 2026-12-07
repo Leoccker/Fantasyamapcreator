@@ -8,7 +8,7 @@ import { TEXT_LIMITS } from '../../core/world'
 import { MAX_ICON_BYTES, normalizeIconToPng } from '../iconNormalize'
 import { resolveSafePath } from '../session'
 import type { ToolContext } from './context'
-import { jsonResult } from './shared'
+import { jsonResult, localOnly } from './shared'
 
 function decodeBase64Src(src: string): Buffer {
   const trimmed = src.trim()
@@ -30,25 +30,30 @@ function decodeBase64Src(src: string): Buffer {
   return Buffer.from(clean, 'base64')
 }
 
-export function registerIcons({ server, session, workdir }: ToolContext): void {
+export function registerIcons({ server, session, workdir, remote }: ToolContext): void {
   server.registerTool(
     'manage_icons',
     {
       title: 'Gerenciar ícones customizados',
       description:
         'Lista, adiciona ou remove ícones customizados de marcadores (normalizados para PNG 64x64). ' +
-        'Em `add`, aceita PNG, JPEG ou GIF via `filePath` ou `src` (base64 puro ou data URL). ' +
+        `Em \`add\`, aceita PNG, JPEG ou GIF via ${remote ? '' : '`filePath` ou '}\`src\` (base64 puro ou data URL). ` +
         `Limite: ${ICON_LIMITS.count} ícones por mapa.`,
       inputSchema: {
         action: z.enum(['list', 'add', 'remove']).describe('Ação a executar sobre o catálogo de ícones customizados.'),
         id: z.number().int().min(1).optional().describe('ID do ícone customizado (obrigatório em `remove`).'),
         name: z.string().max(TEXT_LIMITS.name).optional().describe('Nome do ícone (usado em `add`).'),
-        filePath: z.string().min(1).optional().describe('Caminho de imagem PNG/JPEG/GIF no workspace (alternativa a `src` em `add`).'),
+        ...localOnly(remote, {
+          filePath: z.string().min(1).optional().describe('Caminho de imagem PNG/JPEG/GIF no workspace (alternativa a `src` em `add`).'),
+        }),
         src: z
           .string()
           .min(1)
+          .max(7_000_000) // ~5 MB decodificados em base64
           .optional()
-          .describe('Imagem em base64 puro ou data URL `data:image/...;base64,...` (alternativa a `filePath` em `add`).'),
+          .describe(
+            `Imagem em base64 puro ou data URL \`data:image/...;base64,...\`${remote ? ' (usado em `add`).' : ' (alternativa a `filePath` em `add`).'}`,
+          ),
       },
     },
     async (args) => {
@@ -76,7 +81,7 @@ export function registerIcons({ server, session, workdir }: ToolContext): void {
         const hasFile = args.filePath !== undefined
         const hasSrc = args.src !== undefined
         if (hasFile === hasSrc) {
-          throw new Error('Em `add`, informe exatamente um de `filePath` ou `src`.')
+          throw new Error(remote ? 'Em `add`, informe a imagem em `src`.' : 'Em `add`, informe exatamente um de `filePath` ou `src`.')
         }
 
         let bytes: Buffer

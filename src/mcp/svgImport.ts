@@ -130,7 +130,7 @@ export function blitUnpremultipliedRgba(
 }
 
 /** Rasterizes a validated SVG outline in Node and converts it into a LandMask using maskLayout + landFromRgba. */
-export function rasterizeSvgMask(text: string, longSide: number): LandMask {
+export function rasterizeSvgMask(text: string, longSide: number, systemFonts = true): LandMask {
   assertSafeSvg(text)
   const tag = findRootSvgTag(text)
   if (!tag) throw new ImportMapError('O arquivo não é um SVG válido.')
@@ -153,7 +153,7 @@ export function rasterizeSvgMask(text: string, longSide: number): LandMask {
 
   let rendered: ReturnType<Resvg['render']>
   try {
-    const resvg = new Resvg(preparedSvg, { font: { loadSystemFonts: true } })
+    const resvg = new Resvg(preparedSvg, { font: { loadSystemFonts: systemFonts } })
     // Defense in depth: reject if the normalized SVG tree still contains any <image element.
     if (/<\s*image\b/i.test(resvg.toString())) {
       throw new ImportMapError('SVG contém elemento proibido (image).')

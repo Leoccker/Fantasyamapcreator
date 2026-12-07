@@ -7,6 +7,7 @@ import { addMarker } from '../core/items'
 import { changedWorldKeys, type LiveViewEvent, type LiveWorldEvent } from '../core/liveProtocol'
 import { parseWorld, serializeWorld, serializeWorldKeys } from '../core/world'
 import { LiveBridge } from './liveBridge'
+import { instanceFile, listInstances } from './liveRegistry'
 import { MapSession } from './session'
 
 interface SseFrame<T = unknown> {
@@ -421,13 +422,14 @@ describe('LiveBridge', () => {
 
   it('publishes discovery metadata, resolves waitForClient when a tab connects, and cleans up on stop', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-disc-'))
-    const discFile = path.join(dir, 'live.json')
     const session = new MapSession()
     const bridge = new LiveBridge(session, 'http://localhost:5173')
     bridges.push(bridge)
 
     try {
-      const status = await bridge.start({ port: 0, discoveryFile: discFile })
+      const status = await bridge.start({ port: 0, registryDir: dir })
+      const discFile = instanceFile(dir, status.port!)
+      expect(listInstances(dir).map((i) => i.url)).toEqual([status.url])
       const saved = JSON.parse(fs.readFileSync(discFile, 'utf8'))
       expect(saved).toMatchObject({ url: status.url, token: status.token, pid: process.pid })
 
@@ -444,6 +446,36 @@ describe('LiveBridge', () => {
       await bridge.stop()
       expect(fs.existsSync(discFile)).toBe(false)
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails loudly when the port is busy and only takes it over from another instance on request', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-busy-'))
+    const first = new LiveBridge(new MapSession(), 'http://localhost:5173')
+    const second = new LiveBridge(new MapSession(), 'http://localhost:5173')
+    bridges.push(first, second)
+
+    try {
+      const { port } = await first.start({ port: 0, registryDir: dir })
+
+      await expect(second.start({ port: port!, registryDir: dir })).rejects.toThrow(/em uso por outra instância.*takeover/)
+      expect(second.status()).toMatchObject({ running: false, port: null, token: null })
+      expect(first.running).toBe(true)
+
+      const taken = await second.start({ port: port!, registryDir: dir, takeover: true })
+      expect(taken.port).toBe(port)
+      expect(first.running).toBe(false)
+      expect(listInstances(dir).map((i) => i.token)).toEqual([taken.token])
+
+      await expect(second.start({ port: port! + 1 })).rejects.toThrow(/já ativo na porta/)
+
+      // Dono desconhecido (sem registro): nunca assume a porta, mesmo com takeover.
+      const empty = fs.mkdtempSync(path.join(dir, 'empty-'))
+      await expect(first.start({ port: port!, registryDir: empty, takeover: true })).rejects.toThrow(/em uso por outro processo/)
+      expect(second.running).toBe(true)
+    } finally {
+      await Promise.all([first.stop(), second.stop()])
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

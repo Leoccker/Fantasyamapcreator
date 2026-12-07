@@ -9,4 +9,6 @@ export interface ToolContext {
   liveBridge: LiveBridge
   /** Optional directory jail for file operations (defaults to process.env.MAP_MCP_WORKDIR). */
   workdir?: string
+  /** Modo hospedado (público): sem acesso a disco, limites mais baixos e live-preview anexado ao servidor HTTP. */
+  remote?: boolean
 }

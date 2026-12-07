@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "mcp:build": "rolldown -c rolldown.mcp.config.mjs",
-    "mcp:start": "node dist-mcp/index.js"
+    "mcp:start": "node dist-mcp/index.js",
+    "mcp:start:http": "node dist-mcp/http.js"
   },
   "dependencies": {
     "@fontsource/im-fell-english": "^5.3.0",

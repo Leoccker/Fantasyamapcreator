@@ -29,7 +29,7 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 }
 ```
 
-> - `MAP_MCP_WORKDIR` é opcional. Quando definido, todos os caminhos relativos de `load_world`, `save_world`, `import_svg_outline`, `manage_icons` e `render_preview` são resolvidos dentro dessa pasta e caminhos fora dela são bloqueados.
+> - `MAP_MCP_WORKDIR` é opcional (modo local). Quando definido, todos os caminhos relativos de `load_world`, `save_world`, `import_svg_outline`, `manage_icons` e `render_preview` são resolvidos dentro dessa pasta e caminhos fora dela são bloqueados.
 > - `MAP_MCP_LIVE_PORT` é opcional. Quando definido, o servidor já inicia o bridge local de **Live-Preview** (`127.0.0.1`) ao subir. Você também pode iniciar/parar sob demanda pela ferramenta `live_preview`.
 > - `MAP_MCP_LIVE_TOKEN` e `MAP_MCP_APP_URL` (padrão `http://localhost:5173`) também são opcionais.
 > - A fonte cartográfica `IM Fell English` (`@fontsource/im-fell-english`) é resolvida em tempo de execução a partir de `node_modules` para paridade tipográfica no render headless (`render_preview`).
@@ -45,7 +45,37 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
    - Se o MCP ainda não tem mapa carregado, a aba envia automaticamente o mapa que já está aberto nela para a IA editar.
    - Edições incrementais trafegam como **deltas** leves em vez de reenviar o mapa completo a cada clique, e a **seleção atual / camadas ativas** do navegador ficam acessíveis via `editor_view`.
    - Se o MCP gera ou edita o mapa, a aba aberta atualiza ao vivo (com pulso visual e opção de seguir com a câmera). `Ctrl+Z` no navegador desfaz edições recebidas da IA.
+   - Só uma instância MCP usa cada porta. Se a 4175 estiver ocupada, o `live_preview` **falha com aviso** (não troca de porta sozinho); `takeover: true` pede à outra instância que libere a porta, ou informe outra `port`.
+   - O indicador no topo do editor mostra a porta conectada; o menu dele lista as outras instâncias ativas para trocar.
    - Para desativar o live-preview automático ao iniciar o MCP, defina `MAP_MCP_LIVE_PORT=off`.
+
+## Modo hospedado (VPS pública)
+
+`dist-mcp/http.js` (gerado por `npm run mcp:build`) serve o MCP via **Streamable HTTP** em `/mcp` para visitantes anônimos, mais o live-preview de cada sessão em `/mcp-live/<chave>/…`, escutando só em `127.0.0.1` atrás do Caddy. O modo stdio local não muda.
+
+- **Isolamento:** cada conexão MCP ganha a sua própria sessão de mapa (memória apenas). Não há acesso a disco: `load_world`/`save_world` trocam JSON inline, e os parâmetros `filePath`/`outputPath` não existem nesse modo.
+- **Limites** (variáveis de ambiente na unit do systemd): 30 sessões no total, 3 por IP (IPv6 agrupado por /64), 10 sessões novas/min por IP, 30 min ociosa, 60 chamadas de ferramenta/min por sessão e 120 por IP, 600 requisições HTTP/min por IP, corpo de até 64 KB antes de existir sessão, sem tamanho `huge`, render até 2048 px, desfazer até 10 passos. Operações pesadas (gerar, importar SVG, regenerar, renderizar) rodam uma por vez numa fila global; com mais de 8 na espera, a chamada falha com "servidor ocupado".
+- **Live-preview:** `live_preview` (`start` ou `status`) só retorna `connectUrl` (`https://fablemap.app/?mcp=/mcp-live/…&token=…`). Em produção o editor só aceita bridges do mesmo domínio e pede confirmação antes de conectar por link, já que o mapa aberto passa a ser compartilhado com a sessão.
+- **Sessão expirada:** após 30 min sem uso, `/mcp` responde 404 e o cliente precisa reconectar; o mapa da sessão é descartado (o editor conectado mantém a cópia local).
+
+Deploy (Debian/Ubuntu, Node 20+ e Caddy instalados):
+
+```bash
+# na sua máquina
+npm run build && npm run mcp:build
+rsync -avz --delete dist/ usuario@VPS:/var/www/fablemap/
+rsync -avz --delete dist-mcp deploy package.json package-lock.json usuario@VPS:/opt/fablemap/
+
+# na VPS (uma vez; depois só o npm ci quando mudarem dependências)
+cd /opt/fablemap && sudo npm ci --omit=dev
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+sudo cp deploy/fablemap-mcp.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now fablemap-mcp
+curl -s https://fablemap.app/mcp -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+```
+
+No Claude, adicione o conector com a URL `https://fablemap.app/mcp` (sem autenticação).
 
 ## Ferramentas disponíveis (24)
 
@@ -53,7 +83,7 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 - **Consulta geográfica, rotas e auditoria:** `inspect_world`, `sample_point`, `find_locations`, `query_places` (filtra marcadores/rótulos com busca sem acento, paginação e leitura completa de `notes`), `measure_route` (calcula distância, travessias de rios e tempo de viagem nos modos `land`, `sea`, `both` e `multimodal` via portos), `audit_layout` (detecta marcadores na água, portos longe da costa, rótulos sobrepostos ou sobre bússola/escala e capitais fora do reino)
 - **Escultura e reinos:** `brush_stroke`, `regenerate_kingdoms`, `regenerate_places` (regera lugares automáticos por densidade e/ou categoria preservando relevo, reinos, capitais e marcadores manuais), `manage_kingdoms`
 - **Lugares, ícones, rotas, rios e configurações:** `manage_markers` (com suporte a `icon` customizado), `manage_labels`, `manage_icons` (lista, envia PNG/JPEG/GIF normalizado para 64×64 e remove ícones customizados), `manage_routes` (gera estradas/rotas marítimas, cria entre marcadores ou pontos, lista e remove), `manage_rivers` (adiciona rios manuais que sobrevivem a edições de relevo, renomeia, lista e remove), `update_settings`
-- **Visualização e tempo real:** `render_preview` (PNG inline / exporta `.png` ou `.svg` com fonte embutida e suporte a recorte por `crop` ou `focusKingdomId`), `live_preview` (inicia/para o canal local de sincronização com o navegador), `editor_view` (lê e altera a seleção atual e as camadas ativas do editor no navegador)
+- **Visualização e tempo real:** `render_preview` (PNG inline, com recorte por `crop` ou `focusKingdomId`; no modo local também exporta `.png` ou `.svg` com fonte embutida), `live_preview` (no modo local inicia/para o canal de sincronização com o navegador; no hospedado só retorna o link), `editor_view` (lê e altera a seleção atual e as camadas ativas do editor no navegador)
 
 ## Resources disponíveis (2)
 
@@ -68,4 +98,4 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 
 ## Exemplo de prompt para a IA
 
-> "Ative o `live_preview` e me passe o link para eu acompanhar no navegador. Depois crie um mapa médio chamado *Arquipélago de Solis* com 3 continentes, 65% de água e 4 reinos. Encontre uma boa baía costeira para fundar um porto comercial, uma montanha alta para um covil de dragão e uma fronteira entre dois reinos para um forte — preenchendo as notas de cada marcador com ganchos de RPG. Salve em `solis.json`."
+> "Ative o `live_preview` e me passe o link para eu acompanhar no navegador. Depois crie um mapa médio chamado *Arquipélago de Solis* com 3 continentes, 65% de água e 4 reinos. Encontre uma boa baía costeira para fundar um porto comercial, uma montanha alta para um covil de dragão e uma fronteira entre dois reinos para um forte — preenchendo as notas de cada marcador com ganchos de RPG. Salve em `solis.json`." (no modo hospedado, peça para exportar o JSON ou salve pelo editor)

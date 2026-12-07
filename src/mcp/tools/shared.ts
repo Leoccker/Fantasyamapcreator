@@ -88,8 +88,24 @@ export const genInputShape = {
     .enum(PLACE_DENSITIES)
     .optional()
     .describe('Densidade de lugares automáticos (povoados, fortificações, sagrado/magia, perigos): none, low, normal (padrão) ou high.'),
-  biomes: z.array(z.string()).optional().describe(`Subconjunto de biomas de terra permitidos: ${LAND_BIOME_KEYS.join(', ')}.`),
+  biomes: z.array(z.string().max(40)).max(32).optional().describe(`Subconjunto de biomas de terra permitidos: ${LAND_BIOME_KEYS.join(', ')}.`),
   title: z.string().max(SETTINGS_LIMITS.title).optional().describe('Título opcional exibido na moldura do mapa.'),
+}
+
+const HOSTED_SIZE_IDS = SIZE_IDS.filter((id) => id !== 'huge') as ['small', 'medium', 'large']
+
+/** genInputShape sem o tamanho `huge` no modo hospedado (o tipo é o mesmo; só o enum em runtime muda). */
+export function genInputShapeFor(remote: boolean | undefined): typeof genInputShape {
+  if (!remote) return genInputShape
+  return {
+    ...genInputShape,
+    size: z.enum(HOSTED_SIZE_IDS).optional().describe('Preset de tamanho: small (1000x625), medium (1600x1000), large (2400x1500).'),
+  } as unknown as typeof genInputShape
+}
+
+/** Campos de caminho em disco: omitidos do schema no modo hospedado, então o modelo nem os vê e o zod os descarta. */
+export function localOnly<T extends z.ZodRawShape>(remote: boolean | undefined, shape: T): T {
+  return (remote ? {} : shape) as T
 }
 
 export function flatToObjects(pts: readonly number[]): { x: number; y: number }[] {

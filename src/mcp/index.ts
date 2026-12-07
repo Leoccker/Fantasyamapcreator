@@ -13,12 +13,17 @@ async function main() {
   if (!disabled) {
     const parsed = envPort ? Number(envPort) : DEFAULT_LIVE_PORT
     if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
-      const status = await liveBridge.start({
-        port: parsed,
-        token: process.env.MAP_MCP_LIVE_TOKEN,
-        appUrl: process.env.MAP_MCP_APP_URL,
-      })
-      console.error(`[fantasy-map-creator-mcp] live-preview ativo em ${status.url} (editor padrão: ${status.appUrl})`)
+      // Porta ocupada não pode derrubar o MCP: segue sem live-preview até um `live_preview start`.
+      try {
+        const status = await liveBridge.start({
+          port: parsed,
+          token: process.env.MAP_MCP_LIVE_TOKEN,
+          appUrl: process.env.MAP_MCP_APP_URL,
+        })
+        console.error(`[fantasy-map-creator-mcp] live-preview ativo em ${status.url} (editor padrão: ${status.appUrl})`)
+      } catch (err) {
+        console.error(`[fantasy-map-creator-mcp] ${err instanceof Error ? err.message : String(err)}`)
+      }
     } else {
       console.error(`[fantasy-map-creator-mcp] MAP_MCP_LIVE_PORT inválido ("${envPort}"); esperado inteiro entre 0 e 65535 ou "off".`)
     }
