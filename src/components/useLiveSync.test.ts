@@ -13,6 +13,7 @@ import {
   pauseSync,
   queuePush,
   resumeSync,
+  sanitizeBridgeUrl,
 } from './useLiveSync'
 
 const world = generate({ seed: 'sync-test', width: 800, height: 500, continents: 2, waterPct: 55, cellCount: 1000, kingdoms: 1 })
@@ -115,5 +116,21 @@ describe('useLiveSync state & stream helpers', () => {
     expect(resumeSync(state)).toEqual({ action: 'push' })
     expect(state.uiRev).toBe(3)
     expect(state.queuedPush?.world).toBe(edited)
+  })
+})
+
+describe('sanitizeBridgeUrl', () => {
+  const origin = 'https://fablemap.app'
+  it('accepts only same-origin bridges in production', () => {
+    expect(sanitizeBridgeUrl('/mcp-live/abc/', true, origin)).toBe('/mcp-live/abc')
+    expect(sanitizeBridgeUrl('https://fablemap.app/mcp-live/abc', true, origin)).toBe('https://fablemap.app/mcp-live/abc')
+    expect(sanitizeBridgeUrl('https://evil.example/mcp-live/abc', true, origin)).toBeNull()
+    expect(sanitizeBridgeUrl('//evil.example/x', true, origin)).toBeNull()
+    expect(sanitizeBridgeUrl('/\\evil.example/x', true, origin)).toBeNull()
+    expect(sanitizeBridgeUrl('http://127.0.0.1:4175', true, origin)).toBeNull()
+    expect(sanitizeBridgeUrl('   ', true, origin)).toBeNull()
+  })
+  it('keeps any URL in dev (local bridge on 127.0.0.1)', () => {
+    expect(sanitizeBridgeUrl('http://127.0.0.1:4175/', false, origin)).toBe('http://127.0.0.1:4175')
   })
 })

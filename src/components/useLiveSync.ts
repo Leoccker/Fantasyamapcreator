@@ -18,18 +18,47 @@ import {
 import type { World } from '../core/world'
 
 const STORAGE_KEY = 'fmc:mcp-live:v1'
-const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:4175'
+const IS_PROD = import.meta.env.PROD
+// Em produção (fablemap.app) o bridge vem do link do MCP (`?mcp=/mcp-live/...`); não há bridge local padrão.
+const DEFAULT_BRIDGE_URL = IS_PROD ? '' : 'http://127.0.0.1:4175'
 const DISCOVER_ENDPOINT = '/__mcp_live'
 const DISCOVER_INTERVAL_MS = 1500
+
+export interface LiveInstanceInfo {
+  url: string
+  port: number
+  token: string
+  pid: number
+  startedAt: number
+}
 
 interface DiscoveryPayload {
   running: boolean
   url?: string
   token?: string
+  instances?: LiveInstanceInfo[]
 }
 
+/**
+ * Em produção só aceita bridge do mesmo domínio: um `?mcp=` de terceiros receberia o mapa inteiro do usuário.
+ * Retorna a URL limpa (sem barra final) ou null se recusada.
+ */
+export function sanitizeBridgeUrl(raw: string, prod: boolean, origin: string): string | null {
+  const url = raw.trim().replace(/\/+$/, '')
+  if (!url) return null
+  if (!prod) return url
+  try {
+    return new URL(url, origin).origin === origin ? url : null
+  } catch {
+    return null
+  }
+}
+
+const allowBridgeUrl = (raw: string) => sanitizeBridgeUrl(raw, IS_PROD, typeof window === 'undefined' ? '' : window.location.origin)
+
 async function probeLocalBridge(): Promise<DiscoveryPayload | null> {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null
+  // `/__mcp_live` só existe no `vite dev`/`preview`; o site estático não tem autodescoberta.
+  if (IS_PROD || typeof window === 'undefined' || typeof fetch === 'undefined') return null
   try {
     const res = await fetch(DISCOVER_ENDPOINT, { cache: 'no-store' })
     if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return null
@@ -51,6 +80,9 @@ export interface LiveSyncController {
   error: string | null
   lastActivity: string | null
   conflict: string | null
+  /** Instâncias MCP ativas nesta máquina; atualizado por `refreshInstances`. */
+  instances: LiveInstanceInfo[]
+  refreshInstances(): void
   connect(url: string, token: string): void
   disconnect(): void
   togglePause(): void
@@ -90,7 +122,17 @@ function readInitialConfig(): StoredConfig {
     const rest = params.toString()
     const clean = `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`
     window.history.replaceState(null, '', clean)
-    const cfg: StoredConfig = { url: qUrl.replace(/\/+$/, ''), token: qToken, autoConnect: true, autoFollow: false }
+  }
+  const safeQueryUrl = qUrl && qToken ? allowBridgeUrl(qUrl) : null
+  // No site público qualquer um gera um link válido do mesmo domínio: conectar envia o mapa aberto para quem criou a
+  // sessão, então só conecta com o consentimento explícito de quem clicou no link.
+  const consented = () =>
+    !IS_PROD ||
+    window.confirm(
+      'Conectar este editor a uma sessão de IA (MCP)?\n\nO mapa aberto aqui será compartilhado com quem criou o link e poderá ser alterado por ele. Só aceite se foi você que pediu o link à sua IA.',
+    )
+  if (safeQueryUrl && qToken && consented()) {
+    const cfg: StoredConfig = { url: safeQueryUrl, token: qToken, autoConnect: true, autoFollow: false }
     try {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(cfg))
     } catch {
@@ -103,10 +145,11 @@ function readInitialConfig(): StoredConfig {
     const raw = sessionStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredConfig>
+      const storedUrl = typeof parsed.url === 'string' ? allowBridgeUrl(parsed.url) : null
       return {
-        url: typeof parsed.url === 'string' && parsed.url ? parsed.url : DEFAULT_BRIDGE_URL,
+        url: storedUrl ?? DEFAULT_BRIDGE_URL,
         token: typeof parsed.token === 'string' ? parsed.token : '',
-        autoConnect: Boolean(parsed.autoConnect && parsed.token),
+        autoConnect: Boolean(storedUrl && parsed.autoConnect && parsed.token),
         autoFollow: Boolean(parsed.autoFollow),
       }
     }
@@ -167,6 +210,10 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
   const [error, setError] = useState<string | null>(null)
   const [lastActivity, setLastActivity] = useState<string | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
+  const [instances, setInstances] = useState<LiveInstanceInfo[]>([])
+  const refreshInstances = useCallback(() => {
+    void probeLocalBridge().then((info) => setInstances(info?.instances ?? []))
+  }, [])
 
   const clientIdRef = useRef<string>(makeClientId())
   const syncRef = useRef<LiveSyncState>(createLiveSyncState())
@@ -354,10 +401,14 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
   }, [pause, resume])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {
-    const cleanUrl = nextUrl.trim().replace(/\/+$/, '')
+    const cleanUrl = allowBridgeUrl(nextUrl)
     const cleanToken = nextToken.trim()
     if (!cleanUrl || !cleanToken) {
-      setError('Informe a URL e o token do servidor MCP.')
+      setError(
+        nextUrl.trim() && cleanToken && !cleanUrl
+          ? 'A URL do MCP precisa ser deste mesmo site (abra o link gerado pelo MCP).'
+          : 'Informe a URL e o token do servidor MCP.',
+      )
       return
     }
     setManualDisconnect(false)
@@ -460,6 +511,8 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
       // Se o servidor MCP parou ou reiniciou com outro token, atualiza automaticamente sem precisar abrir outro link.
       void probeLocalBridge().then((info) => {
         if (closed || !info) return
+        // Nosso servidor segue registrado: falha passageira, não pula para outra instância.
+        if (info.instances?.some((i) => i.url === cleanUrl && i.token === token)) return
         if (!info.running) {
           setActive(false)
           setState('disconnected')
@@ -506,6 +559,8 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     error,
     lastActivity,
     conflict,
+    instances,
+    refreshInstances,
     connect,
     disconnect,
     togglePause,

@@ -22,24 +22,53 @@ import { registerRouteTools } from './tools/routes'
 import { registerSculptTools } from './tools/sculpt'
 import { registerSettingsTools } from './tools/settings'
 
+/** Ferramentas de CPU pesada: no modo hospedado rodam uma por vez na fila global do processo. */
+const HEAVY_TOOLS = new Set(['generate_world', 'import_svg_outline', 'regenerate_kingdoms', 'regenerate_places', 'render_preview'])
+
+export interface RemoteOptions {
+  /** Origem pública do editor (ex.: https://fablemap.app). */
+  publicUrl: string
+  /** Prefixo do live-preview desta sessão (ex.: /mcp-live/<chave>). */
+  mount: string
+  /** Fila global de operações pesadas, compartilhada por todas as sessões. */
+  run<T>(fn: () => Promise<T>): Promise<T>
+  /** Limite de taxa: false recusa a chamada de ferramenta. */
+  allowCall(): boolean
+  historyLimit?: number
+}
+
 export interface CreateServerOptions {
   session?: MapSession
   liveBridge?: LiveBridge
   /** Optional directory jail for load/save/export paths (defaults to process.env.MAP_MCP_WORKDIR). */
   workdir?: string
+  /** Modo hospedado para visitantes anônimos (ver src/mcp/http.ts). */
+  remote?: RemoteOptions
 }
 
 export function createMapMcpServer(options: CreateServerOptions = {}): { server: McpServer; session: MapSession; liveBridge: LiveBridge } {
-  const session = options.session ?? new MapSession()
+  const { remote } = options
+  const session = options.session ?? new MapSession(remote?.historyLimit)
   const liveBridge = options.liveBridge ?? new LiveBridge(session)
-  const workdir = options.workdir ?? process.env.MAP_MCP_WORKDIR
+  const workdir = remote ? undefined : (options.workdir ?? process.env.MAP_MCP_WORKDIR)
+  if (remote) liveBridge.attach({ mount: remote.mount, appUrl: remote.publicUrl })
 
   const server = new McpServer({
     name: 'fantasy-map-creator',
     version: '0.2.0',
   })
 
-  const ctx: ToolContext = { server, session, liveBridge, workdir }
+  if (remote) {
+    // Envolve todo registerTool: limite de taxa por chamada e fila para as pesadas, sem editar cada ferramenta.
+    const register = server.registerTool.bind(server) as (name: string, config: unknown, cb: (...args: unknown[]) => unknown) => unknown
+    server.registerTool = ((name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
+      register(name, config, async (...args: unknown[]) => {
+        if (!remote.allowCall()) throw new Error('Limite de chamadas por minuto excedido; aguarde um pouco e tente de novo.')
+        return HEAVY_TOOLS.has(name) ? remote.run(async () => cb(...args)) : cb(...args)
+      })) as typeof server.registerTool
+  }
+
+  const ctx: ToolContext = { server, session, liveBridge, workdir, remote: !!remote }
 
   registerLifecycleTools(ctx)
   registerQueryTools(ctx)

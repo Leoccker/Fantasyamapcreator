@@ -1,0 +1,32 @@
+# /etc/caddy/Caddyfile — site estático + MCP hospedado (src/mcp/http.ts) no mesmo domínio.
+# Sem diretiva `log`: o Caddy não grava access log, então o token do live-preview (?token=) não vai para disco.
+{
+	# Só Let's Encrypt: o fallback ZeroSSL do Caddy 2.6 (pacote do Ubuntu 24.04) falha com "caddy_legacy_user_removed".
+	cert_issuer acme
+}
+
+fablemap.app {
+	header Referrer-Policy no-referrer
+
+	@mcp path /mcp /mcp-live/*
+	handle @mcp {
+		request_body {
+			max_size 12MB
+		}
+		# flush imediato: /mcp e /mcp-live/*/events são streams SSE
+		reverse_proxy 127.0.0.1:8787 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /var/www/fablemap
+		encode zstd gzip
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+www.fablemap.app {
+	redir https://fablemap.app{uri} permanent
+}

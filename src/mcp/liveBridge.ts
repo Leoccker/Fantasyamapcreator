@@ -1,10 +1,8 @@
-// Local HTTP + SSE bridge on 127.0.0.1 for real-time bidirectional sync between MapSession and the browser editor.
+// HTTP + SSE bridge for real-time bidirectional sync between MapSession and the browser editor (own 127.0.0.1 listener, or attached to a hosted server).
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
-import path from 'node:path'
 import { SEL_TYPES, type Sel } from '../core/items'
 import {
   changedWorldKeys,
@@ -18,11 +16,11 @@ import {
 } from '../core/liveProtocol'
 import { parseWorld, parseWorldObject, serializeWorld, serializeWorldKeys, toSerializable, type World } from '../core/world'
 import { LAYERS } from '../render/draw'
+import { instanceFile, LIVE_REGISTRY_DIR, readInstance, type LiveInstance } from './liveRegistry'
 import type { MapSession, SessionChangeEvent } from './session'
 
 export const DEFAULT_LIVE_PORT = 4175
 export const DEFAULT_APP_URL = 'http://localhost:5173'
-export const LIVE_DISCOVERY_FILE = path.join(os.tmpdir(), 'fantasy-map-creator-live.json')
 const MAX_BODY_BYTES = 20 * 1024 * 1024 // 20 MB safety cap for huge maps + custom icons
 const MAX_VIEW_BODY_BYTES = 64 * 1024 // 64 KB cap for selection/layers updates
 const MAX_VIEW_CLIENTS = 16
@@ -37,10 +35,10 @@ export interface LiveBridgeStartOptions {
   token?: string
   /** Browser editor base URL used to build the clickable connectUrl. */
   appUrl?: string
-  /** If true (default), falls back to an ephemeral port when the preferred port is busy. */
-  fallbackToEphemeral?: boolean
-  /** Arquivo local de autodescoberta para o editor em localhost conectar automaticamente; null desabilita. */
-  discoveryFile?: string | null
+  /** Se a porta estiver com outra instância do fantasy-map-creator, pede que ela libere antes de escutar. */
+  takeover?: boolean
+  /** Pasta do registro de autodescoberta (um arquivo por porta); null desabilita. */
+  registryDir?: string | null
 }
 
 export interface LiveBridgeStatus {
@@ -59,6 +57,27 @@ interface SseClient {
   supportsDelta: boolean
 }
 
+/** Confirma via /health que o dono registrado da porta é mesmo um bridge nosso respondendo. */
+async function findOwner(dir: string, port: number): Promise<LiveInstance | null> {
+  const owner = readInstance(dir, port)
+  if (!owner) return null
+  try {
+    const res = await fetch(`${owner.url}/health`, { headers: { Authorization: `Bearer ${owner.token}` }, signal: AbortSignal.timeout(1000) })
+    return res.ok ? owner : null
+  } catch {
+    return null
+  }
+}
+
+function portBusyError(port: number, owner: LiveInstance | null): Error {
+  const who = owner ? `outra instância do fantasy-map-creator (pid ${owner.pid})` : 'outro processo (ou uma instância antiga do fantasy-map-creator)'
+  const takeover = owner ? 'use `takeover: true` para assumir a porta (a outra instância perde o live-preview), ' : 'encerre o processo que a ocupa, '
+  return new Error(
+    `Porta ${port} em uso por ${who}; live-preview NÃO iniciado. Uma aba aberta no editor pode estar conectada àquela instância. ` +
+      `Opções: ${takeover}ou informe outra \`port\` e conecte o editor a ela.`,
+  )
+}
+
 function safeEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a)
   const bb = Buffer.from(b)
@@ -66,12 +85,17 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb)
 }
 
+export function sendJson(res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
+  res.end(JSON.stringify(data))
+}
+
 function buildConnectUrl(appUrl: string, bridgeUrl: string, token: string): string {
   const base = appUrl.replace(/\/+$/, '')
   return `${base}/?mcp=${encodeURIComponent(bridgeUrl)}&token=${encodeURIComponent(token)}`
 }
 
-function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+export function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
@@ -173,6 +197,8 @@ export class LiveBridge {
   private lastSent: { rev: number; world: World } | null = null
   private mapBaseRev = 0
   private views = new Map<string, LiveViewRecord>()
+  /** Prefixo público (ex.: `/mcp-live/<chave>`) quando o bridge é servido por um servidor HTTP externo (modo hospedado). */
+  private mount: string | null = null
 
   constructor(
     private readonly session: MapSession,
@@ -182,12 +208,18 @@ export class LiveBridge {
   }
 
   get running(): boolean {
-    return this.server !== null
+    return this.server !== null || this.mount !== null
   }
 
   status(): LiveBridgeStatus {
-    const url = this.activePort !== null ? `http://127.0.0.1:${this.activePort}` : null
-    const connectUrl = url && this.activeToken ? buildConnectUrl(this.activeAppUrl, url, this.activeToken) : null
+    const url = this.mount
+      ? `${this.activeAppUrl.replace(/\/+$/, '')}${this.mount}`
+      : this.activePort !== null
+        ? `http://127.0.0.1:${this.activePort}`
+        : null
+    // Hospedado: `?mcp=` relativo (mesmo domínio), o único formato que o editor em produção aceita.
+    const bridgeRef = this.mount ?? url
+    const connectUrl = bridgeRef && this.activeToken ? buildConnectUrl(this.activeAppUrl, bridgeRef, this.activeToken) : null
     return {
       running: this.running,
       url,
@@ -256,12 +288,16 @@ export class LiveBridge {
 
   async start(opts: LiveBridgeStartOptions = {}): Promise<LiveBridgeStatus> {
     if (opts.appUrl) this.activeAppUrl = opts.appUrl
-    if (this.server) return this.status()
+    if (this.server) {
+      if (opts.port && opts.port !== this.activePort) {
+        throw new Error(`Live-preview já ativo na porta ${this.activePort}; use \`stop\` antes de iniciar na porta ${opts.port}.`)
+      }
+      return this.status()
+    }
 
     const preferredPort = opts.port ?? DEFAULT_LIVE_PORT
-    const fallback = opts.fallbackToEphemeral ?? true
+    const registryDir = opts.registryDir === undefined ? LIVE_REGISTRY_DIR : opts.registryDir
     const token = opts.token?.trim() || crypto.randomBytes(16).toString('hex')
-    this.activeToken = token
 
     const server = http.createServer((req, res) => {
       void this.handleRequest(req, res)
@@ -283,19 +319,46 @@ export class LiveBridge {
         server.listen(port, '127.0.0.1')
       })
 
+    let port: number
     try {
-      this.activePort = await listenOn(preferredPort)
+      port = await listenOn(preferredPort)
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (fallback && code === 'EADDRINUSE' && preferredPort !== 0) {
-        this.activePort = await listenOn(0)
-      } else {
-        this.activeToken = null
-        throw err
-      }
+      if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err
+      const owner = await findOwner(registryDir ?? LIVE_REGISTRY_DIR, preferredPort)
+      if (!owner || !opts.takeover) throw portBusyError(preferredPort, owner)
+      const res = await fetch(`${owner.url}/release`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${owner.token}` },
+        signal: AbortSignal.timeout(3000),
+      })
+      if (!res.ok) throw new Error(`A instância pid ${owner.pid} recusou liberar a porta ${preferredPort} (HTTP ${res.status}).`)
+      port = await listenOn(preferredPort)
     }
 
+    this.activePort = port
+    this.activeToken = token
     this.server = server
+    this.activate()
+
+    // Registra a instância para abas já abertas no link padrão (portas efêmeras só com registryDir explícito, p/ testes).
+    if (registryDir && (preferredPort !== 0 || opts.registryDir)) this.writeDiscovery(instanceFile(registryDir, port))
+
+    return this.status()
+  }
+
+  /**
+   * Modo hospedado: ativa o bridge sem abrir porta nem gravar registro em disco. Um servidor HTTP externo
+   * encaminha as requisições de `mount` para `handle()`.
+   */
+  attach(opts: { mount: string; appUrl: string }): void {
+    if (this.running) throw new Error('Live-preview já ativo; use `stop` antes de reanexar.')
+    this.mount = opts.mount
+    this.activeAppUrl = opts.appUrl
+    this.activeToken = crypto.randomBytes(16).toString('hex')
+    this.activate()
+  }
+
+  private activate(): void {
     this.mapBaseRev = this.session.world ? this.session.rev : 0
     this.lastSent = null
     this.unsubSession = this.session.onChange((ev) => this.onSessionChange(ev))
@@ -309,18 +372,12 @@ export class LiveBridge {
       }
     }, HEARTBEAT_MS)
     this.heartbeat.unref()
-
-    // Publica arquivo local de autodescoberta para abas já abertas no link padrão (exceto testes efêmeros port: 0).
-    const disc = opts.discoveryFile === undefined ? (preferredPort !== 0 ? LIVE_DISCOVERY_FILE : null) : opts.discoveryFile
-    if (disc) this.writeDiscovery(disc)
-
-    return this.status()
   }
 
   /** Aguarda até `timeoutMs` pela conexão de uma aba já aberta (resolve imediatamente se já houver cliente). */
   waitForClient(timeoutMs = 2500): Promise<boolean> {
     if (this.clients.size > 0) return Promise.resolve(true)
-    if (!this.server || timeoutMs <= 0) return Promise.resolve(false)
+    if (!this.running || timeoutMs <= 0) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
       const done = (connected: boolean) => {
         clearTimeout(timer)
@@ -342,6 +399,7 @@ export class LiveBridge {
         token: this.activeToken,
         appUrl: this.activeAppUrl,
         pid: process.pid,
+        startedAt: Date.now(),
       })
       const tmp = `${filePath}.${process.pid}.tmp`
       fs.writeFileSync(tmp, payload, { mode: 0o600 })
@@ -390,6 +448,7 @@ export class LiveBridge {
 
     const srv = this.server
     this.server = null
+    this.mount = null
     this.activePort = null
     this.activeToken = null
     if (srv) {
@@ -545,17 +604,10 @@ export class LiveBridge {
     return false
   }
 
-  private sendJson(res: ServerResponse, status: number, data: unknown): void {
-    const body = JSON.stringify(data)
-    res.writeHead(status, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    })
-    res.end(body)
-  }
-
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    this.applyCors(req, res)
+  /** Atende uma requisição; no modo hospedado o servidor externo passa `subPath` já sem o prefixo (`/events`, `/world`...). */
+  async handleRequest(req: IncomingMessage, res: ServerResponse, subPath?: string): Promise<void> {
+    // Hospedado o editor está no mesmo domínio: nenhum cabeçalho CORS.
+    if (!this.mount) this.applyCors(req, res)
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
       res.end()
@@ -564,11 +616,12 @@ export class LiveBridge {
 
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.activePort ?? 0}`)
     if (!this.isAuthorized(req, url)) {
-      this.sendJson(res, 401, { ok: false, error: 'Token de sessão inválido ou ausente.' })
+      sendJson(res, 401, { ok: false, error: 'Token de sessão inválido ou ausente.' })
       return
     }
+    const path = subPath ?? url.pathname
 
-    if (req.method === 'GET' && url.pathname === '/health') {
+    if (req.method === 'GET' && path === '/health') {
       const payload: LiveHealthResponse = {
         ok: true,
         rev: this.session.rev,
@@ -576,11 +629,19 @@ export class LiveBridge {
         clients: this.clients.size,
         sessionId: this.session.id,
       }
-      this.sendJson(res, 200, payload)
+      sendJson(res, 200, payload)
       return
     }
 
-    if (req.method === 'GET' && url.pathname === '/world') {
+    if (req.method === 'POST' && path === '/release' && !this.mount) {
+      // stop() fecha a escuta de forma síncrona, então a porta já está livre quando a resposta chega.
+      res.setHeader('Connection', 'close')
+      void this.stop()
+      sendJson(res, 200, { ok: true })
+      return
+    }
+
+    if (req.method === 'GET' && path === '/world') {
       const payload: LiveWorldEvent = {
         rev: this.session.rev,
         baseRev: null,
@@ -590,11 +651,15 @@ export class LiveBridge {
         replaced: false,
         worldJson: this.session.world ? serializeWorld(this.session.world) : null,
       }
-      this.sendJson(res, 200, payload)
+      sendJson(res, 200, payload)
       return
     }
 
-    if (req.method === 'GET' && url.pathname === '/events') {
+    if (req.method === 'GET' && path === '/events') {
+      if (this.clients.size >= MAX_VIEW_CLIENTS) {
+        sendJson(res, 429, { ok: false, error: `Limite de ${MAX_VIEW_CLIENTS} abas conectadas atingido.` })
+        return
+      }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
@@ -630,14 +695,14 @@ export class LiveBridge {
       return
     }
 
-    if (req.method === 'POST' && url.pathname === '/world') {
+    if (req.method === 'POST' && path === '/world') {
       try {
         const body = (await readJsonBody(req)) as Partial<LivePushRequest>
         const hasWorldJson = typeof body.worldJson === 'string' && body.worldJson.trim().length > 0
         const hasDelta = !hasWorldJson && body.delta !== undefined
 
         if (!hasWorldJson && !hasDelta) {
-          this.sendJson(res, 400, {
+          sendJson(res, 400, {
             ok: false,
             rev: this.session.rev,
             conflict: false,
@@ -652,7 +717,7 @@ export class LiveBridge {
 
         if (hasDelta) {
           if (typeof body.sessionId === 'string' && body.sessionId !== this.session.id) {
-            this.sendJson(res, 409, {
+            sendJson(res, 409, {
               ok: false,
               rev: this.session.rev,
               conflict: true,
@@ -663,7 +728,7 @@ export class LiveBridge {
             return
           }
           if (!this.session.world || typeof body.baseRev !== 'number' || body.baseRev !== this.session.rev) {
-            this.sendJson(res, 409, {
+            sendJson(res, 409, {
               ok: false,
               rev: this.session.rev,
               conflict: true,
@@ -675,7 +740,7 @@ export class LiveBridge {
           }
           const rawSet = body.delta?.set
           if (typeof rawSet !== 'object' || rawSet === null || Array.isArray(rawSet)) {
-            this.sendJson(res, 400, {
+            sendJson(res, 400, {
               ok: false,
               rev: this.session.rev,
               conflict: false,
@@ -687,7 +752,7 @@ export class LiveBridge {
           const safeSet: Record<string, unknown> = Object.create(null)
           for (const k of Object.keys(rawSet)) {
             if (!Object.hasOwn(rawSet, k) || !WORLD_KEY_SET.has(k)) {
-              this.sendJson(res, 400, {
+              sendJson(res, 400, {
                 ok: false,
                 rev: this.session.rev,
                 conflict: false,
@@ -702,7 +767,7 @@ export class LiveBridge {
           const parsed = parseWorldObject(mergedObj)
           const applied = this.session.applyExternal(parsed, { source: 'browser', clientId, reason })
           const resp: LivePushResponse = { ok: true, rev: applied.rev, conflict: false, sessionId: this.session.id }
-          this.sendJson(res, 200, resp)
+          sendJson(res, 200, resp)
           return
         }
 
@@ -712,16 +777,16 @@ export class LiveBridge {
         const conflict = sessionMismatch || (typeof body.baseRev === 'number' && body.baseRev !== prevRev)
         const applied = this.session.applyExternal(parsed, { source: 'browser', clientId, reason })
         const resp: LivePushResponse = { ok: true, rev: applied.rev, conflict, sessionId: this.session.id }
-        this.sendJson(res, 200, resp)
+        sendJson(res, 200, resp)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         const resp: LivePushResponse = { ok: false, rev: this.session.rev, conflict: false, sessionId: this.session.id, error: message }
-        this.sendJson(res, 400, resp)
+        sendJson(res, 400, resp)
       }
       return
     }
 
-    if (req.method === 'POST' && url.pathname === '/view') {
+    if (req.method === 'POST' && path === '/view') {
       try {
         const raw = await readJsonBody(req, MAX_VIEW_BODY_BYTES)
         const parsed = parseViewPayload(raw)
@@ -732,14 +797,14 @@ export class LiveBridge {
           ...(parsed.mapRev !== undefined ? { mapRev: parsed.mapRev } : {}),
           updatedAt: Date.now(),
         })
-        this.sendJson(res, 200, { ok: true, sessionId: this.session.id })
+        sendJson(res, 200, { ok: true, sessionId: this.session.id })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        this.sendJson(res, 400, { ok: false, sessionId: this.session.id, error: message })
+        sendJson(res, 400, { ok: false, sessionId: this.session.id, error: message })
       }
       return
     }
 
-    this.sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado.' })
+    sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado.' })
   }
 }

@@ -17,6 +17,9 @@ export function LiveSyncControl({ live, onPushCurrent }: LiveSyncControlProps) {
   }, [live.url, live.token])
 
   const isActive = live.state !== 'disconnected'
+  const port = isActive ? /:(\d+)$/.exec(live.url)?.[1] : undefined
+  const current = live.instances.find((i) => i.url === live.url)
+  const others = live.instances.filter((i) => i.url !== live.url)
   const dotClass =
     live.state === 'connected'
       ? live.paused
@@ -53,15 +56,39 @@ export function LiveSyncControl({ live, onPushCurrent }: LiveSyncControlProps) {
           {live.paused ? (live.pendingCount > 0 ? `Retomar (${live.pendingCount})` : 'Retomar') : 'Pausar'}
         </button>
       )}
-      <details className="pop">
+      <details className="pop" onToggle={(e) => e.currentTarget.open && live.refreshInstances()}>
         <summary className="live-summary" aria-label="Sincronização ao vivo com MCP" title="Live-Preview com servidor MCP">
           <span className={dotClass} aria-hidden="true" />
-          <span>{label}</span>
+          <span>
+            {label}
+            {port && ` :${port}`}
+          </span>
         </summary>
         <div className="pop-body live-pop">
           <p className="hint">
-            Sincroniza edições em tempo real entre a IA (MCP) e este editor. Abas abertas em <code>localhost</code> conectam automaticamente quando o MCP está ativo (ou conecte manualmente abaixo).
+            {import.meta.env.PROD ? (
+              <>Sincroniza edições em tempo real entre a IA (MCP) e este editor. Abra o link (<code>connectUrl</code>) que a ferramenta <code>live_preview</code> do MCP retorna.</>
+            ) : (
+              <>Sincroniza edições em tempo real entre a IA (MCP) e este editor. Abas abertas em <code>localhost</code> conectam automaticamente quando o MCP está ativo (ou conecte manualmente abaixo).</>
+            )}
           </p>
+
+          {isActive && (
+            <p className="hint">
+              Servidor: <code>{live.url}</code>
+              {current && ` (pid ${current.pid})`}
+            </p>
+          )}
+
+          {others.length > 0 && (
+            <div className="row">
+              {others.map((i) => (
+                <button key={i.port} type="button" onClick={() => live.connect(i.url, i.token)}>
+                  {isActive ? 'Trocar para' : 'Conectar em'} :{i.port} (pid {i.pid}, {new Date(i.startedAt).toLocaleTimeString()})
+                </button>
+              ))}
+            </div>
+          )}
 
           {live.error && (
             <p className="hint error" role="alert">
@@ -84,7 +111,7 @@ export function LiveSyncControl({ live, onPushCurrent }: LiveSyncControlProps) {
               type="text"
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
-              placeholder="http://127.0.0.1:4175"
+              placeholder={import.meta.env.PROD ? '/mcp-live/…' : 'http://127.0.0.1:4175'}
               disabled={isActive}
             />
           </label>

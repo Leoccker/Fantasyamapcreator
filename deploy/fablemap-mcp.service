@@ -1,0 +1,38 @@
+# /etc/systemd/system/fablemap-mcp.service — MCP hospedado para visitantes anônimos (só escuta em 127.0.0.1; o Caddy é a porta pública).
+[Unit]
+Description=Fantasy Map Creator MCP (HTTP hospedado)
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/fablemap
+ExecStart=/usr/bin/node dist-mcp/http.js
+Environment=NODE_ENV=production
+Environment=MAP_MCP_HTTP_PORT=8787
+Environment=MAP_MCP_PUBLIC_URL=https://fablemap.app
+Environment=NODE_OPTIONS=--max-old-space-size=4096
+# Limites (padrões no código): MAP_MCP_MAX_SESSIONS=30 MAP_MCP_PER_IP=3 MAP_MCP_IDLE_MIN=30
+# MAP_MCP_CALLS_PER_MIN=60 MAP_MCP_CALLS_PER_MIN_PER_IP=120 MAP_MCP_REQUESTS_PER_MIN_PER_IP=600 MAP_MCP_INITS_PER_MIN_PER_IP=10
+# MAP_MCP_MAX_BODY_MB=12 MAP_MCP_HISTORY=10 MAP_MCP_MAX_WAITING=8
+Restart=always
+RestartSec=2
+
+# Isolamento: usuário efêmero, disco somente leitura, /tmp privado (fonts.ts grava as fontes lá na 1ª renderização).
+DynamicUser=yes
+MemoryMax=6G
+TasksMax=256
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,208 @@
+// End-to-end tests for the hosted Streamable HTTP entrypoint: isolation, limits, idle sweep and per-session live-preview routes.
+import type { AddressInfo } from 'node:net'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { afterEach, describe, expect, it } from 'vitest'
+import { configFromEnv, createHttpApp, createQueue, ipKey, type HttpConfig } from './http'
+import { parseTextContent } from './testHarness'
+
+const apps: ReturnType<typeof createHttpApp>[] = []
+const clients: Client[] = []
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((c) => c.close().catch(() => {})))
+  for (const app of apps.splice(0)) {
+    await app.closeAll()
+    app.server.closeAllConnections()
+    await new Promise<void>((r) => app.server.close(() => r()))
+  }
+})
+
+async function startApp(overrides: Partial<HttpConfig> = {}, now?: () => number) {
+  const cfg: HttpConfig = { ...configFromEnv({}), publicUrl: 'https://fablemap.test', ...overrides }
+  const app = createHttpApp(cfg, now)
+  apps.push(app)
+  await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  return { app, base }
+}
+
+async function connect(base: string, ip = '203.0.113.7') {
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+    requestInit: { headers: { 'x-forwarded-for': ip } },
+  })
+  const client = new Client({ name: 'http-test', version: '0.1.0' })
+  await client.connect(transport)
+  clients.push(client)
+  return { client, transport }
+}
+
+function rawInitialize(base: string, ip: string) {
+  return fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-forwarded-for': ip },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '1' } },
+    }),
+  }).then(async (res) => {
+    await res.body?.cancel()
+    return res.status
+  })
+}
+
+describe('hosted MCP over HTTP', () => {
+  it('hides disk paths, caps sizes and serves the live-preview of its own session only', async () => {
+    const { base } = await startApp()
+    const { client } = await connect(base)
+
+    const { tools } = await client.listTools()
+    for (const tool of tools) {
+      const props = Object.keys((tool.inputSchema as { properties?: object }).properties ?? {})
+      expect(props, tool.name).not.toContain('filePath')
+      expect(props, tool.name).not.toContain('outputPath')
+    }
+    const gen = tools.find((t) => t.name === 'generate_world')!
+    expect(JSON.stringify(gen.inputSchema)).not.toContain('huge')
+
+    const huge = await client.callTool({ name: 'generate_world', arguments: { size: 'huge' } })
+    expect(huge.isError).toBe(true)
+    const tooWide = await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h1' } }).then(() =>
+      client.callTool({ name: 'render_preview', arguments: { maxWidth: 3000 } }),
+    )
+    expect(tooWide.isError).toBe(true)
+
+    const saved = parseTextContent(await client.callTool({ name: 'save_world', arguments: {} }))
+    expect(saved.json).toContain('"points"')
+    const loaded = await client.callTool({ name: 'load_world', arguments: { json: saved.json } })
+    expect(loaded.isError).toBeFalsy()
+
+    const live = parseTextContent(await client.callTool({ name: 'live_preview', arguments: { action: 'start' } }))
+    expect(live.connectUrl).toMatch(/^https:\/\/fablemap\.test\/\?mcp=%2Fmcp-live%2F[\w-]+&token=/)
+    const link = new URL(live.connectUrl)
+    const mount = link.searchParams.get('mcp')!
+    const token = link.searchParams.get('token')!
+
+    const ok = await fetch(`${base}${mount}/world`, { headers: { Authorization: `Bearer ${token}` } })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('access-control-allow-origin')).toBeNull()
+    expect((await ok.json()).worldJson).toContain('"points"')
+    expect((await fetch(`${base}${mount}/world`, { headers: { Authorization: 'Bearer errado' } })).status).toBe(401)
+    expect((await fetch(`${base}${mount}/release`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status).toBe(404)
+    expect((await fetch(`${base}/mcp-live/AAAAAAAAAAAAAAAAAAAAAAAA/world`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(404)
+
+    // A second visitor gets an independent, empty session.
+    const other = await connect(base, '198.51.100.9')
+    const otherSave = await other.client.callTool({ name: 'save_world', arguments: {} })
+    expect(otherSave.isError).toBe(true)
+  }, 30_000)
+
+  it('limits sessions per IP and in total', async () => {
+    const { base } = await startApp({ perIp: 2, maxSessions: 3 })
+    expect(await rawInitialize(base, '203.0.113.1')).toBe(200)
+    expect(await rawInitialize(base, '203.0.113.1')).toBe(200)
+    expect(await rawInitialize(base, '203.0.113.1')).toBe(429)
+    expect(await rawInitialize(base, '203.0.113.2')).toBe(200)
+    expect(await rawInitialize(base, '203.0.113.3')).toBe(503)
+  })
+
+  it('groups IPv6 clients by /64', async () => {
+    const { base } = await startApp({ perIp: 1 })
+    expect(await rawInitialize(base, '2001:db8:1:2::1')).toBe(200)
+    expect(await rawInitialize(base, '2001:db8:1:2:ffff::9')).toBe(429)
+  })
+
+  it('rate-limits tool calls per session', async () => {
+    const { base } = await startApp({ callsPerMin: 2 })
+    const { client } = await connect(base)
+    expect((await client.callTool({ name: 'live_preview', arguments: {} })).isError).toBeFalsy()
+    expect((await client.callTool({ name: 'live_preview', arguments: {} })).isError).toBeFalsy()
+    const third = await client.callTool({ name: 'live_preview', arguments: {} })
+    expect(third.isError).toBe(true)
+    expect(JSON.stringify(third.content)).toContain('Limite de chamadas')
+  })
+
+  it('sweeps idle sessions and frees their live-preview route', async () => {
+    let t = 1_000_000
+    const { app, base } = await startApp({ idleMs: 60_000 }, () => t)
+    const { client, transport } = await connect(base)
+    const live = parseTextContent(await client.callTool({ name: 'live_preview', arguments: {} }))
+    const mount = new URL(live.connectUrl).searchParams.get('mcp')!
+    expect(app.entries.size).toBe(1)
+
+    t += 61_000
+    await app.sweep()
+    expect(app.entries.size).toBe(0)
+    expect((await fetch(`${base}${mount}/health`)).status).toBe(404)
+    const stale = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': transport.sessionId! },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+    })
+    expect(stale.status).toBe(404)
+  })
+
+  it('rate-limits new sessions and raw requests per IP', async () => {
+    const { base } = await startApp({ initsPerMinPerIp: 2, requestsPerMinPerIp: 4 })
+    expect(await rawInitialize(base, '203.0.113.20')).toBe(200)
+    expect(await rawInitialize(base, '203.0.113.20')).toBe(200)
+    expect(await rawInitialize(base, '203.0.113.20')).toBe(429) // 3ª sessão nova no mesmo minuto
+    expect(await rawInitialize(base, '203.0.113.20')).toBe(429) // 4ª requisição: ainda dentro do teto geral
+    const live = await fetch(`${base}/mcp-live/AAAAAAAAAAAAAAAAAAAAAAAA/world`, { headers: { 'x-forwarded-for': '203.0.113.20' } })
+    expect(live.status).toBe(429) // 5ª requisição: teto geral também cobre o live-preview
+  })
+
+  it('rejects oversized bodies and requests without a session', async () => {
+    const { base } = await startApp()
+    // Sem sessão, o teto é de 64 KB (não os 12 MB de uma sessão válida).
+    const big = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pad: 'x'.repeat(100 * 1024) }),
+    })
+    expect(big.status).toBe(413)
+    const noSession = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    expect(noSession.status).toBe(400)
+  })
+})
+
+describe('createQueue', () => {
+  it('runs one job at a time and refuses when too many are waiting', async () => {
+    const run = createQueue(1)
+    let running = 0
+    let peak = 0
+    const job = () =>
+      run(async () => {
+        running++
+        peak = Math.max(peak, running)
+        await new Promise((r) => setTimeout(r, 10))
+        running--
+        return 'ok'
+      })
+    const first = job()
+    const second = job()
+    await expect(job()).rejects.toThrow('Servidor ocupado')
+    await expect(Promise.all([first, second])).resolves.toEqual(['ok', 'ok'])
+    expect(peak).toBe(1)
+    // A failure releases the slot.
+    await expect(run(async () => Promise.reject(new Error('falhou')))).rejects.toThrow('falhou')
+    await expect(job()).resolves.toBe('ok')
+  })
+})
+
+describe('ipKey', () => {
+  it('keeps IPv4, unwraps IPv4-mapped and groups IPv6 by /64', () => {
+    expect(ipKey('203.0.113.5')).toBe('203.0.113.5')
+    expect(ipKey('::ffff:203.0.113.5')).toBe('203.0.113.5')
+    expect(ipKey('2001:db8:1:2::1')).toBe('2001:db8:1:2::/64')
+    expect(ipKey('2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64')
+    expect(ipKey('2001:db8::1')).toBe('2001:db8:0:0::/64')
+    expect(ipKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64')
+  })
+})

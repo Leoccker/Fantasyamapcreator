@@ -8,9 +8,10 @@ import { parseWorld, serializeWorld } from '../../core/world'
 import { resolveSafePath } from '../session'
 import { compactWorldCounts, inspectWorld, LAND_BIOME_KEYS } from '../spatial'
 import type { ToolContext } from './context'
-import { genInputShape, jsonResult, parseBiomeList, writeFileEnsuringDir } from './shared'
+import { genInputShapeFor, jsonResult, parseBiomeList, writeFileEnsuringDir } from './shared'
 
-export function registerLifecycleTools({ server, session, workdir }: ToolContext): void {
+export function registerLifecycleTools(ctx: ToolContext): void {
+  const { server, session, remote } = ctx
   server.registerTool(
     'generate_world',
     {
@@ -18,7 +19,7 @@ export function registerLifecycleTools({ server, session, workdir }: ToolContext
       description:
         'Gera um novo mapa procedural determinístico na sessão ativa e retorna um resumo compacto. ' +
         `Biomas de terra válidos: ${LAND_BIOME_KEYS.join(', ')}.`,
-      inputSchema: genInputShape,
+      inputSchema: genInputShapeFor(remote),
     },
     async (args) => {
       const preset = sizeById(args.size ?? 'medium')
@@ -45,6 +46,34 @@ export function registerLifecycleTools({ server, session, workdir }: ToolContext
     },
   )
 
+  if (remote) registerInlineLoadSave(ctx)
+  else registerFileLoadSave(ctx)
+
+  server.registerTool(
+    'undo_redo',
+    {
+      title: 'Desfazer ou refazer edição',
+      description: 'Desfaz (undo) ou refaz (redo) a última alteração no mapa ativo, retornando um resumo compacto dos contadores.',
+      inputSchema: {
+        action: z.enum(['undo', 'redo']).describe('Ação a executar.'),
+      },
+    },
+    async ({ action }) => {
+      const res = action === 'undo' ? session.undo() : session.redo()
+      return jsonResult({
+        ok: true,
+        action,
+        changed: res.changed,
+        status: session.status(),
+        counts: compactWorldCounts(res.world),
+        settings: res.world.settings,
+      })
+    },
+  )
+}
+
+/** Local (stdio): lê e grava arquivos .json em disco, dentro do workdir opcional. */
+function registerFileLoadSave({ server, session, workdir }: ToolContext): void {
   server.registerTool(
     'load_world',
     {
@@ -82,26 +111,39 @@ export function registerLifecycleTools({ server, session, workdir }: ToolContext
       return jsonResult({ ok: true, filePath: target, bytes: Buffer.byteLength(json, 'utf8') })
     },
   )
+}
 
+/** Hospedado: sem disco; o mapa entra e sai como JSON inline. */
+function registerInlineLoadSave({ server, session }: ToolContext): void {
   server.registerTool(
-    'undo_redo',
+    'load_world',
     {
-      title: 'Desfazer ou refazer edição',
-      description: 'Desfaz (undo) ou refaz (redo) a última alteração no mapa ativo, retornando um resumo compacto dos contadores.',
+      title: 'Carregar mapa JSON',
+      description: 'Carrega e valida um mapa JSON do Fantasy Map Creator (conteúdo inline) na sessão ativa.',
       inputSchema: {
-        action: z.enum(['undo', 'redo']).describe('Ação a executar.'),
+        // Sem .max(): o corpo HTTP já é limitado (MAP_MCP_MAX_BODY_MB e Caddy).
+        json: z.string().min(2).describe('Conteúdo do arquivo .json do mapa.'),
       },
     },
-    async ({ action }) => {
-      const res = action === 'undo' ? session.undo() : session.redo()
-      return jsonResult({
-        ok: true,
-        action,
-        changed: res.changed,
-        status: session.status(),
-        counts: compactWorldCounts(res.world),
-        settings: res.world.settings,
-      })
+    async ({ json }) => {
+      const world = parseWorld(json)
+      session.setWorld(world, null, { reason: 'load_world' })
+      return jsonResult({ ok: true, summary: inspectWorld(world) })
+    },
+  )
+
+  server.registerTool(
+    'save_world',
+    {
+      title: 'Exportar mapa JSON',
+      description:
+        'Retorna o mapa ativo como JSON 100% compatível com o editor web do Fantasy Map Creator. ' +
+        'Para guardar o arquivo, o usuário pode salvar pelo editor conectado ao live-preview.',
+      inputSchema: {},
+    },
+    async () => {
+      const json = serializeWorld(session.requireWorld())
+      return jsonResult({ ok: true, bytes: Buffer.byteLength(json, 'utf8'), json })
     },
   )
 }

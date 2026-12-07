@@ -9,23 +9,29 @@ import { resolveSafePath } from '../session'
 import { inspectWorld, LAND_BIOME_KEYS } from '../spatial'
 import { MAX_SVG_BYTES, rasterizeSvgMask } from '../svgImport'
 import type { ToolContext } from './context'
-import { genInputShape, jsonResult, parseBiomeList } from './shared'
+import { genInputShapeFor, jsonResult, localOnly, parseBiomeList } from './shared'
 
-const { seed, size, continents, kingdoms, placesDensity, biomes, title } = genInputShape
-
-export function registerImportSvg({ server, session, workdir }: ToolContext): void {
+export function registerImportSvg({ server, session, workdir, remote }: ToolContext): void {
+  const { seed, size, continents, kingdoms, placesDensity, biomes, title } = genInputShapeFor(remote)
   server.registerTool(
     'import_svg_outline',
     {
       title: 'Importar contorno SVG',
       description:
-        'Gera um novo mapa usando um desenho SVG (via `filePath` ou `svg` inline) como silhueta de terra. ' +
+        `Gera um novo mapa usando um desenho SVG (${remote ? '`svg` inline' : 'via `filePath` ou `svg` inline'}) como silhueta de terra. ` +
         'Preserva `settings` e `icons` do mapa ativo (se houver). ' +
         'Nota: `template`, `climate` e `waterPct` não se aplicam porque a costa e proporção de mar vêm do desenho. ' +
         `Biomas de terra válidos: ${LAND_BIOME_KEYS.join(', ')}.`,
       inputSchema: {
-        filePath: z.string().min(1).optional().describe('Caminho de um arquivo .svg no workspace (alternativa a `svg`).'),
-        svg: z.string().min(1).max(MAX_SVG_BYTES).optional().describe('Conteúdo SVG inline (alternativa a `filePath`).'),
+        ...localOnly(remote, {
+          filePath: z.string().min(1).optional().describe('Caminho de um arquivo .svg no workspace (alternativa a `svg`).'),
+        }),
+        svg: z
+          .string()
+          .min(1)
+          .max(MAX_SVG_BYTES)
+          .optional()
+          .describe(remote ? 'Conteúdo SVG inline.' : 'Conteúdo SVG inline (alternativa a `filePath`).'),
         seed,
         size,
         continents,
@@ -39,7 +45,7 @@ export function registerImportSvg({ server, session, workdir }: ToolContext): vo
       const hasFile = args.filePath !== undefined
       const hasSvg = args.svg !== undefined
       if (hasFile === hasSvg) {
-        throw new Error('Informe exatamente um de `filePath` ou `svg`.')
+        throw new Error(remote ? 'Informe o conteúdo SVG em `svg`.' : 'Informe exatamente um de `filePath` ou `svg`.')
       }
 
       let svgText: string
@@ -58,7 +64,7 @@ export function registerImportSvg({ server, session, workdir }: ToolContext): vo
       const chosenBiomes = parseBiomeList(args.biomes)
 
       const chosenSeed = args.seed ?? `svg-${Math.random().toString(36).slice(2, 10)}`
-      const mask = rasterizeSvgMask(svgText, preset.width)
+      const mask = rasterizeSvgMask(svgText, preset.width, !remote)
       let world = generateFromMask(
         {
           ...DEFAULTS,
