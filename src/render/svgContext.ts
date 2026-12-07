@@ -35,6 +35,8 @@ export const esc = (s: string) =>
 const ANCHOR: Partial<Record<CanvasTextAlign, string>> = { center: 'middle', right: 'end', end: 'end' }
 const BASELINE: Partial<Record<CanvasTextBaseline, string>> = { middle: 'central', top: 'text-before-edge', bottom: 'text-after-edge', hanging: 'hanging' }
 
+export const RGBA_RE = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/
+
 export class SvgContext implements DrawState {
   fillStyle = '#000'
   strokeStyle = '#000'
@@ -192,7 +194,7 @@ export class SvgContext implements DrawState {
   }
   /** A colour as fill/stroke plus opacity: rgba() is split, since some SVG editors don't read it. */
   private paint(what: 'fill' | 'stroke', color: string): string {
-    const m = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/.exec(color)
+    const m = RGBA_RE.exec(color)
     const alpha = (m ? Number(m[4]) : 1) * this.globalAlpha
     const c = m ? `rgb(${m[1]},${m[2]},${m[3]})` : color
     return ` ${what}="${esc(c)}"${alpha < 1 ? ` ${what}-opacity="${+alpha.toFixed(3)}"` : ''}`

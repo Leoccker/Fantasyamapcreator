@@ -6,7 +6,7 @@ import { rngFor } from '../core/rng'
 import type { World } from '../core/world'
 import { buildLandGeometry, chainEdges, smooth, type Polyline } from './coast'
 import { REACH } from './dirtyRect'
-import { BIOME_COLORS, INK, PAPER, RIVER, WATER_TINT } from './palette'
+import { applyTheme, pal, toGray } from './palette'
 import { makePath, type PathSink } from './path'
 import { drawSymbol, placeSymbols } from './symbols'
 
@@ -51,14 +51,13 @@ export const DEFAULT_LAYERS: Layers = {
 /** Layers drawn into the cached map; toggling the others (drawn every frame) needs no rebuild. */
 export const MAP_LAYERS: LayerId[] = ['paper', 'hatching', 'biomes', 'rivers', 'relief', 'tint', 'borders']
 
-const BORDER = 'rgba(110, 35, 25, 0.75)'
-
 /**
  * Draws the map (everything but markers and labels, see places.ts) at `scale` device pixels per world unit,
  * shifted by (tx, ty) device pixels. The cache and PNG export use tx = ty = 0; the sharp zoomed view passes
  * the screen offset. `baseOnly` leaves out the line work (see drawLineWork), for the SVG export's raster base.
  */
 export function drawWorld(ctx: CanvasRenderingContext2D, world: World, scale: number, layers: Layers, tx = 0, ty = 0, baseOnly = false): void {
+  applyTheme(world.settings.theme)
   const { width: W, height: H } = world
   const geo = geometry(world)
   const { coast, land } = geo
@@ -71,21 +70,21 @@ export function drawWorld(ctx: CanvasRenderingContext2D, world: World, scale: nu
   clipToMap(ctx, world)
 
   // Paper, then a tint on all water (ocean + lakes).
-  ctx.fillStyle = PAPER
+  ctx.fillStyle = pal.paper
   ctx.fillRect(0, 0, W, H)
   if (layers.paper) drawPaperTexture(ctx, world, near)
   const water = new Path2D()
   water.rect(0, 0, W, H)
   water.addPath(land)
-  ctx.fillStyle = WATER_TINT
+  ctx.fillStyle = `rgba(${pal.waterRgb},${pal.waterAlpha})`
   ctx.fill(water, 'evenodd')
 
   const layer = (draw: (l: CanvasRenderingContext2D) => void) => drawOnLayer(ctx, scale, tx, ty, draw)
   if (layers.hatching) layer((l) => drawHatching(l, linesNear(coast, near), land))
-  if (layers.biomes) layer((l) => drawCellTint(l, world, land, scale, near, (i) => BIOME_COLORS[world.biome[i] as LandBiome], 0.6)) // water cells have no colour
-  if (layers.tint && world.states.length) {
-    const colors = new Map(world.states.map((st) => [st.id, st.color]))
-    layer((l) => drawCellTint(l, world, land, scale, near, (i) => colors.get(world.stateId[i]), 0.25))
+  if (layers.biomes) layer((l) => drawCellTint(l, world, land, scale, near, (i) => pal.biomes[world.biome[i] as LandBiome], 0.6 * pal.biomeStrength)) // water cells have no colour
+  if ((layers.tint || pal.kingdomsAlways) && world.states.length) {
+    const colors = new Map(world.states.map((st) => [st.id, pal.gray ? toGray(st.color) : st.color]))
+    layer((l) => drawCellTint(l, world, land, scale, near, (i) => colors.get(world.stateId[i]), 0.25 * pal.kingdomStrength))
   }
   if (!baseOnly) drawLines(ctx, world, layers, geo, near)
   ctx.restore()
@@ -93,6 +92,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, world: World, scale: nu
 
 /** The line work alone (rivers, relief, borders, coast) in map units: the vector part of the SVG export. */
 export function drawLineWork(ctx: CanvasRenderingContext2D, world: World, layers: Layers): void {
+  applyTheme(world.settings.theme)
   ctx.save()
   setup(ctx, 1, 0, 0)
   clipToMap(ctx, world)
@@ -162,7 +162,7 @@ function clipToMap(ctx: CanvasRenderingContext2D, world: World) {
 function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, { mesh, coastPath }: Geometry, near: Near) {
   if (layers.rivers) drawRivers(ctx, world, near)
   if (layers.relief) {
-    ctx.strokeStyle = INK
+    ctx.strokeStyle = pal.ink
     ctx.lineWidth = 0.9
     // All placed (one symbol can push out the next), only the ones that show drawn.
     for (const s of placeSymbols(world, mesh)) if (near(s.x, s.y, 2 * s.size)) drawSymbol(ctx, s)
@@ -170,12 +170,12 @@ function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, 
   if (layers.borders && world.states.length) {
     ctx.save()
     ctx.setLineDash([6, 4]) // map units, so dashes scale with the map like everything else
-    ctx.strokeStyle = BORDER
+    ctx.strokeStyle = pal.border
     ctx.lineWidth = 1.5
     ctx.stroke(pathOf(chainEdges(borderEdges(world, mesh)).map((l) => smooth(l))))
     ctx.restore()
   }
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.lineWidth = 1.6
   ctx.stroke(coastPath)
 }
@@ -231,6 +231,8 @@ function drawOnLayer(ctx: CanvasRenderingContext2D, scale: number, tx: number, t
 
 /** Seeded speckles, blotches and a vignette, so the same map always gets the same paper. */
 function drawPaperTexture(ctx: CanvasRenderingContext2D, world: World, near: Near) {
+  const tex = pal.texture
+  if (!tex) return
   const { width: W, height: H } = world
   const rng = rngFor(world.seed, 'paper')
   for (let i = 0; i < 14; i++) {
@@ -240,8 +242,8 @@ function drawPaperTexture(ctx: CanvasRenderingContext2D, world: World, near: Nea
     const alpha = 0.04 + rng() * 0.05 // drawn even when skipped, so the next blotches stay the same
     if (!near(x, y, r)) continue
     const g = ctx.createRadialGradient(x, y, 0, x, y, r)
-    g.addColorStop(0, `rgba(150, 110, 60, ${alpha})`)
-    g.addColorStop(1, 'rgba(150, 110, 60, 0)')
+    g.addColorStop(0, `rgba(${tex.blotchRgb}, ${alpha})`)
+    g.addColorStop(1, `rgba(${tex.blotchRgb}, 0)`)
     ctx.fillStyle = g
     ctx.fillRect(x - r, y - r, 2 * r, 2 * r)
   }
@@ -250,12 +252,12 @@ function drawPaperTexture(ctx: CanvasRenderingContext2D, world: World, near: Nea
     const dark = rng() < 0.5
     const [x, y, w, h] = [rng() * W, rng() * H, 1 + rng(), 1 + rng()]
     if (!near(x, y, 2)) continue
-    ctx.fillStyle = dark ? 'rgba(90, 60, 30, 0.07)' : 'rgba(255, 250, 235, 0.10)'
+    ctx.fillStyle = dark ? tex.dark : tex.light
     ctx.fillRect(x, y, w, h)
   }
   const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) / 2)
-  v.addColorStop(0, 'rgba(110, 70, 30, 0)')
-  v.addColorStop(1, 'rgba(110, 70, 30, 0.28)')
+  v.addColorStop(0, `rgba(${tex.vignetteRgb}, 0)`)
+  v.addColorStop(1, `rgba(${tex.vignetteRgb}, ${tex.vignetteAlpha})`)
   ctx.fillStyle = v
   ctx.fillRect(0, 0, W, H)
 }
@@ -267,7 +269,7 @@ function drawHatching(l: CanvasRenderingContext2D, coast: Polyline[], land: Path
   const gap = 5
   for (let k = rings; k >= 1; k--) {
     l.globalCompositeOperation = 'source-over'
-    l.strokeStyle = `rgba(59, 42, 26, ${0.55 - k * 0.08})`
+    l.strokeStyle = `rgba(${pal.hatchRgb},${0.55 - k * 0.08})`
     l.lineWidth = 2 * k * gap
     l.stroke(path)
     l.globalCompositeOperation = 'destination-out'
@@ -342,7 +344,7 @@ function drawCellTint(
 function drawRivers(ctx: CanvasRenderingContext2D, world: World, near: Near) {
   const maxFlow = riverMaxFlow(world.rivers)
   const mesh = getMesh(world)
-  ctx.strokeStyle = RIVER
+  ctx.strokeStyle = pal.river
   for (const r of world.rivers) {
     const flat = riverPolyline(world, r, mesh)
     const n = flat.length / 2

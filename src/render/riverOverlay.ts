@@ -1,6 +1,6 @@
 // Overlay ao vivo da ferramenta de desenhar/apagar rios (fora do SVG/PNG exportado).
 import { createSmoothCache, DRAFT_ACCENT, drawAnchors, drawSnapBadge, drawUnreachableLine, strokeFlat } from './draftOverlay'
-import { RIVER } from './palette'
+import { PARCHMENT } from './palette'
 import type { Overlay } from './renderer'
 
 export interface RiverOverlayState {
@@ -61,7 +61,7 @@ export function createRiverOverlay(): RiverOverlay {
       ctx.strokeStyle = 'rgba(241, 228, 195, 0.85)'
       ctx.lineWidth = Math.max(3.6, 4.6 * px)
       strokeFlat(ctx, smoothPoints)
-      ctx.strokeStyle = RIVER
+      ctx.strokeStyle = PARCHMENT.river
       ctx.lineWidth = Math.max(2.2, 2.4 * px)
       strokeFlat(ctx, smoothPoints)
     }
@@ -72,7 +72,7 @@ export function createRiverOverlay(): RiverOverlay {
       ctx.lineWidth = Math.max(3, 3.8 * px)
       strokeFlat(ctx, smoothPreview)
       ctx.setLineDash([6 * px, 4 * px])
-      ctx.strokeStyle = RIVER
+      ctx.strokeStyle = PARCHMENT.river
       ctx.globalAlpha = 0.88
       ctx.lineWidth = Math.max(1.8, 2.1 * px)
       strokeFlat(ctx, smoothPreview)
@@ -82,8 +82,8 @@ export function createRiverOverlay(): RiverOverlay {
       drawUnreachableLine(ctx, state.anchors[state.anchors.length - 1], state.unreachable, px)
     }
 
-    drawAnchors(ctx, state.anchors, RIVER, px)
-    if (state.snap) drawSnapBadge(ctx, state.snap.x, state.snap.y, state.snap.label, RIVER, px)
+    drawAnchors(ctx, state.anchors, PARCHMENT.river, px)
+    if (state.snap) drawSnapBadge(ctx, state.snap.x, state.snap.y, state.snap.label, PARCHMENT.river, px)
 
     ctx.restore()
   }

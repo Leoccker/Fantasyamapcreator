@@ -1,6 +1,6 @@
 // Helpers compartilhados pelos overlays ao vivo de rascunho (estradas/rotas e rios).
 import { smooth } from './coast'
-import { INK, PAPER } from './palette'
+import { PARCHMENT } from './palette'
 
 export const DRAFT_ACCENT = '#9c2f1f'
 
@@ -52,7 +52,7 @@ export function drawAnchors(ctx: CanvasRenderingContext2D, anchors: readonly { x
   for (const a of anchors) {
     ctx.beginPath()
     ctx.arc(a.x, a.y, 4 * px, 0, Math.PI * 2)
-    ctx.fillStyle = PAPER
+    ctx.fillStyle = PARCHMENT.paper
     ctx.fill()
     ctx.strokeStyle = strokeColor
     ctx.lineWidth = 2 * px
@@ -79,9 +79,9 @@ export function drawSnapBadge(ctx: CanvasRenderingContext2D, x: number, y: numbe
   const by = y - th / 2
   ctx.fillStyle = 'rgba(241, 228, 195, 0.94)'
   ctx.fillRect(bx, by, tw, th)
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = PARCHMENT.ink
   ctx.lineWidth = 1 * px
   ctx.strokeRect(bx, by, tw, th)
-  ctx.fillStyle = INK
+  ctx.fillStyle = PARCHMENT.ink
   ctx.fillText(label, bx + padX, by + padY)
 }

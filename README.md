@@ -1,10 +1,11 @@
 # Fantasy Map Creator
 
-Editor web para criar mapas de fantasia no estilo pergaminho: tinta marrom sobre papel bege, biomas em aquarela, montanhas e florestas desenhadas, rios, reinos com fronteiras tracejadas, estradas com pontes, rotas marítimas, cidades e rótulos.
+Editor web para criar mapas de fantasia em múltiplos estilos visuais (pergaminho, carta náutica, sombrio, atlas político e preto e branco para impressão): biomas em aquarela, montanhas e florestas desenhadas, rios, reinos com fronteiras tracejadas, estradas com pontes, rotas marítimas, cidades e rótulos.
 
 ## Funcionalidades
 
 - **Geração procedural** de continentes e ilhas (malha de Voronoi + ruído), com tamanho do mapa, quantidade de água e semente configuráveis.
+- **Temas visuais**: 5 estilos (Pergaminho, Carta náutica, Sombrio, Atlas político e Preto e branco para impressão) aplicados no editor e nas exportações PNG/SVG.
 - **Pincéis** para esculpir terreno e pintar biomas.
 - **Reinos** gerados automaticamente ou editados à mão, com cores e fronteiras.
 - **Estradas e rotas marítimas**: geração automática entre cidades, capitais e portos (com pontes sobre rios) ou traçado manual pelo menor custo.
@@ -14,6 +15,22 @@ Editor web para criar mapas de fantasia no estilo pergaminho: tinta marrom sobre
 - **Exportar** em PNG, SVG ou `.json` (reabre no editor); salvamento automático no navegador.
 - **Desfazer/refazer** (`Ctrl+Z` / `Ctrl+Shift+Z` ou `Ctrl+Y`).
 - **Servidor MCP** para IAs criarem e editarem mapas, com sincronização ao vivo no navegador — veja [src/mcp/README.md](src/mcp/README.md).
+
+## Temas visuais
+
+O seletor **Estilo**, no bloco do canto inferior direito da tela (junto de Camadas, Mapa e Legenda), alterna o tema visual do mapa (cada troca entra no histórico de desfazer/refazer e é preservada ao gerar outro mapa no editor):
+
+| Estilo | Chave (`settings.theme`) | Visual |
+|---|---|---|
+| **Pergaminho** | `parchment` | Estilo padrão: tinta marrom sobre papel bege com textura e biomas em aquarela. |
+| **Carta náutica** | `nautical` | Papel claro com tinta azul-marinho, água mais marcada e rotas marítimas destacadas. |
+| **Sombrio** | `dark` | Fundo escuro com tinta clara, biomas noturnos e vinheta acentuada. |
+| **Atlas político** | `political` | Destaca os territórios com cores dos reinos sempre ativas sobre biomas suaves. |
+| **Preto e branco (impressão)** | `print` | Alto contraste em tons de cinza e sem textura de papel para economizar toner; ícones enviados pelo usuário continuam coloridos. |
+
+### Formato do arquivo (v11)
+
+Os arquivos `.json` exportados usam o formato **v11** e gravam o tema escolhido em `settings.theme` (`"parchment" | "nautical" | "dark" | "political" | "print"`). Mapas salvos em versões anteriores (v1–v10), sem esse campo, abrem normalmente no estilo **Pergaminho** (`"parchment"`).
 
 ## Como rodar
 

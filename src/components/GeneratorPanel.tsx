@@ -14,7 +14,8 @@ import {
   type PlaceDensity,
   type WorldTemplate,
 } from '../core/world'
-import { BIOME_COLORS } from '../render/palette'
+import { PARCHMENT } from '../render/palette'
+import { Select } from './Select'
 
 /** Raw input strings (App clamps them to LIMITS when generating), plus the map size, template, climate and land biomes. */
 export type GenForm = {
@@ -72,7 +73,7 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
       </div>
       <label>
         Tamanho
-        <select
+        <Select
           value={form.size}
           // The cell count follows, so cells keep their size; it can still be changed below.
           onChange={(e) => {
@@ -85,27 +86,27 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
               {s.label} ({s.width}×{s.height})
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label>
         Tipo de mundo
-        <select value={form.template} onChange={(e) => handleTemplateChange(e.target.value as WorldTemplate)}>
+        <Select value={form.template} onChange={(e) => handleTemplateChange(e.target.value as WorldTemplate)}>
           {WORLD_TEMPLATES.map((t) => (
             <option key={t} value={t}>
               {WORLD_TEMPLATE_NAMES[t]}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label>
         Clima
-        <select value={form.climate} onChange={(e) => onChange({ ...form, climate: e.target.value as ClimateMode })}>
+        <Select value={form.climate} onChange={(e) => onChange({ ...form, climate: e.target.value as ClimateMode })}>
           {CLIMATE_MODES.map((c) => (
             <option key={c} value={c}>
               {CLIMATE_MODE_NAMES[c]}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label>
         Continentes
@@ -137,13 +138,13 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
       </label>
       <label>
         Lugares automáticos
-        <select value={form.placesDensity} onChange={(e) => onChange({ ...form, placesDensity: e.target.value as PlaceDensity })}>
+        <Select value={form.placesDensity} onChange={(e) => onChange({ ...form, placesDensity: e.target.value as PlaceDensity })}>
           {PLACE_DENSITIES.map((d) => (
             <option key={d} value={d}>
               {PLACE_DENSITY_NAMES[d]}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <fieldset className="biome-set">
         <legend>Biomas que podem aparecer</legend>
@@ -157,7 +158,7 @@ export function GeneratorPanel({ form, onChange, onGenerate, onRandomSeed, onGen
                 disabled={on && form.biomes.length === 1} // at least one land biome stays
                 onChange={() => onChange({ ...form, biomes: LAND_BIOMES.filter((x) => (x === b ? !on : form.biomes.includes(x))) })}
               />
-              <span className="swatch" style={{ background: BIOME_COLORS[b] }} aria-hidden="true" />
+              <span className="swatch" style={{ background: PARCHMENT.biomes[b] }} aria-hidden="true" />
               {BIOME_NAMES[b]}
             </label>
           )

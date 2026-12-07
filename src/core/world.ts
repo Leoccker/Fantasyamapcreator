@@ -5,9 +5,9 @@ import { BIOME_COUNT, biomeSet, CLASSIC_BIOMES, isPaintable, isWaterBiome, NO_BI
 import { deriveFeatures } from './features'
 import { ICON_LIMITS, isIconSrc, MARKER_KINDS, type CustomIcon, type MarkerKind } from './icons'
 import { NAME_CULTURES, type NameCulture } from './names'
-import { CORNERS, DEFAULT_SETTINGS, GRID_TYPES, SETTINGS_LIMITS, type MapSettings } from './settings'
+import { CORNERS, DEFAULT_SETTINGS, GRID_TYPES, SETTINGS_LIMITS, THEMES, type MapSettings } from './settings'
 
-export const WORLD_VERSION = 10
+export const WORLD_VERSION = 11
 
 export const WORLD_TEMPLATES = ['continents', 'archipelago', 'pangea', 'inland', 'coast'] as const
 export type WorldTemplate = (typeof WORLD_TEMPLATES)[number]
@@ -320,12 +320,12 @@ export function parseWorldObject(raw: unknown): World {
   const places = version >= 4 ? parsePlaces(o, version, n, width, height, biome) : emptyPlaces(n)
 
   // v1-v4 files have no settings: use the defaults.
-  const settings = version >= 5 ? parseSettings(o.settings) : { ...DEFAULT_SETTINGS }
+  const settings = version >= 5 ? parseSettings(o.settings, version) : { ...DEFAULT_SETTINGS }
 
   return { version: WORLD_VERSION, ...terrain, params, biome, rivers, ...places, settings }
 }
 
-function parseSettings(v: unknown): MapSettings {
+function parseSettings(v: unknown, version: number): MapSettings {
   const o = obj(v, 'settings')
   const oneOf = <T extends string>(x: unknown, name: string, list: readonly T[]): T => {
     if (!list.includes(x as T)) throw new WorldParseError(`settings.${name} deve ser ${list.join(', ')}.`)
@@ -338,6 +338,7 @@ function parseSettings(v: unknown): MapSettings {
     scaleCorner: oneOf(o.scaleCorner, 'scaleCorner', CORNERS),
     compassCorner: oneOf(o.compassCorner, 'compassCorner', CORNERS),
     title: str(o.title, 'settings.title', SETTINGS_LIMITS.title),
+    theme: version >= 11 ? oneOf(o.theme, 'theme', THEMES) : 'parchment',
   }
 }
 

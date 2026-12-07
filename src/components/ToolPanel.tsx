@@ -8,6 +8,7 @@ import { RIVER_WIDTH_NAMES, RIVER_WIDTHS, type RiverWidth } from '../core/rivers
 import { ROUTE_KIND_NAMES, ROUTE_KINDS, type RouteKind, type State } from '../core/world'
 import { IconPicker } from './IconPicker'
 import { toolDef, TOOLS, type Tool } from './tools'
+import { Select } from './Select'
 
 interface Props {
   tool: Tool
@@ -54,8 +55,8 @@ export function ToolPanel({
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
-  const routeKindRef = useRef<HTMLSelectElement>(null)
-  const riverModeRef = useRef<HTMLSelectElement>(null)
+  const routeKindRef = useRef<HTMLButtonElement>(null)
+  const riverModeRef = useRef<HTMLButtonElement>(null)
   const full = icons.length >= ICON_LIMITS.count
   const uploaded = icons.find((i) => i.id === brush.icon)
   return (
@@ -112,14 +113,14 @@ export function ToolPanel({
         <>
           <label>
             Bioma
-            <select value={brush.biome} onChange={(e) => onBrush({ ...brush, biome: Number(e.target.value) as Biome | typeof NO_BIOME })}>
+            <Select value={brush.biome} onChange={(e) => onBrush({ ...brush, biome: Number(e.target.value) as Biome | typeof NO_BIOME })}>
               {LAND_BIOMES.map((b) => (
                 <option key={b} value={b}>
                   {BIOME_NAMES[b]}
                 </option>
               ))}
               <option value={NO_BIOME}>Apagar bioma (automático do clima)</option>
-            </select>
+            </Select>
           </label>
           <p className="hint">Botão direito ou Shift: apaga a pintura e volta ao bioma do clima.</p>
         </>
@@ -128,14 +129,14 @@ export function ToolPanel({
         <>
           <label>
             Reino
-            <select value={brush.state} onChange={(e) => onBrush({ ...brush, state: Number(e.target.value) })}>
+            <Select value={brush.state} onChange={(e) => onBrush({ ...brush, state: Number(e.target.value) })}>
               {states.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
               <option value={0}>Apagar reino (sem dono)</option>
-            </select>
+            </Select>
           </label>
           <p className="hint">Botão direito ou Shift: tira células do reino (vão para o vizinho).</p>
         </>
@@ -144,7 +145,7 @@ export function ToolPanel({
         <>
           <label>
             Tipo de rota
-            <select
+            <Select
               ref={routeKindRef}
               value={brush.routeKind ?? 'road'}
               onChange={(e) => onBrush({ ...brush, routeKind: e.target.value as RouteKind })}
@@ -154,7 +155,7 @@ export function ToolPanel({
                   {ROUTE_KIND_NAMES[k]}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {routePointCount > 0 && (
             <div className="row">
@@ -188,20 +189,20 @@ export function ToolPanel({
         <>
           <label>
             Modo
-            <select
+            <Select
               ref={riverModeRef}
               value={brush.riverMode ?? 'draw'}
               onChange={(e) => onBrush({ ...brush, riverMode: e.target.value as 'draw' | 'erase' })}
             >
               <option value="draw">Desenhar rio</option>
               <option value="erase">Apagar rio</option>
-            </select>
+            </Select>
           </label>
           {(brush.riverMode ?? 'draw') === 'draw' ? (
             <>
               <label>
                 Largura
-                <select
+                <Select
                   value={brush.riverWidth ?? 'medium'}
                   onChange={(e) => onBrush({ ...brush, riverWidth: e.target.value as RiverWidth })}
                 >
@@ -210,7 +211,7 @@ export function ToolPanel({
                       {RIVER_WIDTH_NAMES[w]}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               {riverPointCount > 0 && (
                 <div className="row">

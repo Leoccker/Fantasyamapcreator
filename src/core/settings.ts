@@ -10,6 +10,15 @@ export const GRID_TYPE_NAMES: Record<GridType, string> = { hex: 'Hexagonal', squ
 export const CORNERS = ['tl', 'tr', 'bl', 'br'] as const
 export type Corner = (typeof CORNERS)[number]
 export const CORNER_NAMES: Record<Corner, string> = { tl: 'Superior esquerdo', tr: 'Superior direito', bl: 'Inferior esquerdo', br: 'Inferior direito' }
+export const THEMES = ['parchment', 'nautical', 'dark', 'political', 'print'] as const
+export type Theme = (typeof THEMES)[number]
+export const THEME_NAMES: Record<Theme, string> = {
+  parchment: 'Pergaminho',
+  nautical: 'Carta náutica',
+  dark: 'Sombrio',
+  political: 'Atlas político',
+  print: 'Preto e branco (impressão)',
+}
 
 export interface MapSettings {
   gridType: GridType
@@ -21,6 +30,8 @@ export interface MapSettings {
   compassCorner: Corner
   /** Shown in the frame; empty = the seed. */
   title: string
+  /** Visual rendering theme. */
+  theme: Theme
 }
 
 export const DEFAULT_SETTINGS: MapSettings = {
@@ -30,6 +41,7 @@ export const DEFAULT_SETTINGS: MapSettings = {
   scaleCorner: 'bl',
   compassCorner: 'tr',
   title: '',
+  theme: 'parchment',
 }
 
 export const SETTINGS_LIMITS = { gridKm: [0.1, 10000], kmPerUnit: [0.01, 1000], title: 80 } as const

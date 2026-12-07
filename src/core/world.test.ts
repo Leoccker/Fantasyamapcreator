@@ -388,3 +388,34 @@ describe('formato v10 (tipos de mundo, climas e rios manuais)', () => {
     expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
   })
 })
+
+describe('formato v11 (temas visuais)', () => {
+  const baseWorld = generate(small)
+
+  it('arquivo v10 sem settings.theme abre como parchment', () => {
+    const o = JSON.parse(serializeWorld(baseWorld))
+    o.version = 10
+    delete o.settings.theme
+    const loaded = parseWorld(JSON.stringify(o))
+    expect(loaded.version).toBe(WORLD_VERSION)
+    expect(loaded.settings.theme).toBe('parchment')
+    expect(loaded).toEqual(baseWorld)
+  })
+
+  it('v11 faz ida e volta com theme dark', () => {
+    const dark = patchSettings(baseWorld, { theme: 'dark' })
+    expect(dark.settings.theme).toBe('dark')
+    expect(parseWorld(serializeWorld(dark))).toEqual(dark)
+  })
+
+  it('v11 rejeita theme desconhecido ou ausente', () => {
+    const unknown = JSON.parse(serializeWorld(baseWorld))
+    unknown.settings.theme = 'neon'
+    expect(() => parseWorld(JSON.stringify(unknown))).toThrow(WorldParseError)
+
+    const missing = JSON.parse(serializeWorld(baseWorld))
+    delete missing.settings.theme
+    expect(() => parseWorld(JSON.stringify(missing))).toThrow(WorldParseError)
+  })
+
+})

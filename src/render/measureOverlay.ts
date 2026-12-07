@@ -2,7 +2,7 @@
 import { formatDistanceKm, formatGridCells, formatTravelDays, measurePath, type MeasurePoint, type MeasureResult } from '../core/measure'
 import type { MapSettings } from '../core/settings'
 import type { Route } from '../core/world'
-import { INK, PAPER } from './palette'
+import { PARCHMENT } from './palette'
 import type { Overlay } from './renderer'
 
 export interface MeasureOverlayState {
@@ -68,7 +68,7 @@ export function createMeasureOverlay(): MeasureOverlay {
       const p = state.points[i]
       ctx.beginPath()
       ctx.arc(p.x, p.y, 4 * px, 0, Math.PI * 2)
-      ctx.fillStyle = PAPER
+      ctx.fillStyle = PARCHMENT.paper
       ctx.fill()
       ctx.lineWidth = 2 * px
       ctx.strokeStyle = ACCENT
@@ -97,10 +97,10 @@ export function createMeasureOverlay(): MeasureOverlay {
       ctx.fillStyle = 'rgba(241, 228, 195, 0.94)'
       ctx.fillRect(bx, by, w, h)
       ctx.lineWidth = 1.2 * px
-      ctx.strokeStyle = INK
+      ctx.strokeStyle = PARCHMENT.ink
       ctx.strokeRect(bx, by, w, h)
 
-      ctx.fillStyle = INK
+      ctx.fillStyle = PARCHMENT.ink
       ctx.fillText(line1, bx + padX, by + padY)
       ctx.fillText(line2, bx + padX, by + padY + fontSize + gap)
     }

@@ -1,7 +1,17 @@
 import { gridCellUnits } from '../core/grid'
-import { CORNER_NAMES, CORNERS, GRID_TYPE_NAMES, GRID_TYPES, SETTINGS_LIMITS, type Corner, type GridType, type MapSettings } from '../core/settings'
+import {
+  CORNER_NAMES,
+  CORNERS,
+  GRID_TYPE_NAMES,
+  GRID_TYPES,
+  SETTINGS_LIMITS,
+  type Corner,
+  type GridType,
+  type MapSettings,
+} from '../core/settings'
 import type { World } from '../core/world'
 import { DraftInput } from './DraftInput'
+import { Select } from './Select'
 
 const HINT_ID = 'map-settings-hint'
 
@@ -10,20 +20,20 @@ interface Props {
   onPatch(p: Partial<MapSettings>): void
 }
 
-/** Grid, scale and frame settings of the current map (saved with it; each change is one undo step). */
+/** Theme, grid, scale and frame settings of the current map (saved with it; each change is one undo step). */
 export function MapSettingsPanel({ world, onPatch }: Props) {
   const s = world.settings
   const grid = gridCellUnits(s, world.width, world.height)
   const cornerSelect = (label: string, value: Corner, key: 'scaleCorner' | 'compassCorner') => (
     <label>
       {label}
-      <select value={value} onChange={(e) => onPatch({ [key]: e.target.value as Corner })}>
+      <Select value={value} onChange={(e) => onPatch({ [key]: e.target.value as Corner })}>
         {CORNERS.map((c) => (
           <option key={c} value={c}>
             {CORNER_NAMES[c]}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 
@@ -34,13 +44,13 @@ export function MapSettingsPanel({ world, onPatch }: Props) {
         <DraftInput label="Escala (km por unidade)" type="number" value={String(s.kmPerUnit)} describedBy={HINT_ID} onCommit={(v) => onPatch({ kmPerUnit: Number(v) })} />
         <label>
           Grade
-          <select value={s.gridType} onChange={(e) => onPatch({ gridType: e.target.value as GridType })}>
+          <Select value={s.gridType} onChange={(e) => onPatch({ gridType: e.target.value as GridType })}>
             {GRID_TYPES.map((t) => (
               <option key={t} value={t}>
                 {GRID_TYPE_NAMES[t]}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
       <DraftInput label="Tamanho da célula (km)" type="number" value={String(s.gridKm)} describedBy={HINT_ID} onCommit={(v) => onPatch({ gridKm: Number(v) })} />

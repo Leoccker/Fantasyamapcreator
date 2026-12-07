@@ -12,7 +12,7 @@ import type { ToolContext } from './context'
 import { genInputShapeFor, jsonResult, localOnly, parseBiomeList } from './shared'
 
 export function registerImportSvg({ server, session, workdir, remote }: ToolContext): void {
-  const { seed, size, continents, kingdoms, placesDensity, biomes, title } = genInputShapeFor(remote)
+  const { seed, size, continents, kingdoms, placesDensity, biomes, title, theme } = genInputShapeFor(remote)
   server.registerTool(
     'import_svg_outline',
     {
@@ -39,6 +39,7 @@ export function registerImportSvg({ server, session, workdir, remote }: ToolCont
         placesDensity,
         biomes,
         title,
+        theme,
       },
     },
     async (args) => {
@@ -85,8 +86,11 @@ export function registerImportSvg({ server, session, workdir, remote }: ToolCont
       if (prev) {
         world = { ...world, settings: prev.settings, icons: prev.icons }
       }
-      if (args.title !== undefined) {
-        world = patchSettings(world, { title: args.title })
+      if (args.title !== undefined || args.theme !== undefined) {
+        world = patchSettings(world, {
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.theme !== undefined ? { theme: args.theme } : {}),
+        })
       }
 
       session.setWorld(world, null, { reason: 'import_svg_outline' })

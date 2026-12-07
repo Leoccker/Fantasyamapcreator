@@ -51,7 +51,7 @@ export function renderTo(w: World, scale: number, layers: Layers, canvas = docum
 
 /** World fields the cached map is drawn from; anything else (markers, labels...) doesn't need a rebuild. */
 const MAP_KEYS = ['points', 'elevation', 'biome', 'rivers', 'stateId', 'states', 'seaLevel'] as const
-const mapChanged = (a: World | null, b: World) => !a || MAP_KEYS.some((k) => a[k] !== b[k])
+const mapChanged = (a: World | null, b: World) => !a || MAP_KEYS.some((k) => a[k] !== b[k]) || a.settings.theme !== b.settings.theme
 
 /** Renders the full sheet (map, markers, labels, grid, scale, compass, frame) at `scale` into a PNG. */
 export async function renderPng(w: World, scale: number, layers: Layers): Promise<Blob> {

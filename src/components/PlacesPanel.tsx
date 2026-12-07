@@ -10,6 +10,7 @@ import { routeLengthUnits } from '../core/routes'
 import { LABEL_STYLE_NAMES, LABEL_STYLES, ROUTE_KIND_NAMES, ROUTE_KINDS, TEXT_LIMITS, type LabelStyle, type RouteKind, type World } from '../core/world'
 import { DraftInput } from './DraftInput'
 import { IconPicker } from './IconPicker'
+import { Select } from './Select'
 
 interface Props {
   world: World
@@ -268,7 +269,7 @@ function Editor({
         <DraftInput label="Cor" type="color" value={s.color} onCommit={(color) => patch({ color })} />
         <label>
           Capital
-          <select value={s.capital ?? ''} onChange={(e) => patch({ capital: e.target.value ? Number(e.target.value) : null })}>
+          <Select value={s.capital ?? ''} onChange={(e) => patch({ capital: e.target.value ? Number(e.target.value) : null })}>
             <option value="">(sem capital)</option>
             {inKingdom.length > 0 && outside.length > 0 ? (
               <>
@@ -278,17 +279,17 @@ function Editor({
             ) : (
               world.markers.map(opt)
             )}
-          </select>
+          </Select>
         </label>
         <label>
           Cultura de nomes
-          <select value={s.culture ?? 'classic'} onChange={(e) => patch({ culture: e.target.value as NameCulture })}>
+          <Select value={s.culture ?? 'classic'} onChange={(e) => patch({ culture: e.target.value as NameCulture })}>
             {NAME_CULTURES.map((c) => (
               <option key={c} value={c}>
                 {CULTURE_NAMES[c]}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <button
           type="button"
@@ -334,13 +335,13 @@ function Editor({
         <DraftInput label="Nome (opcional)" value={r.name ?? ''} maxLength={TEXT_LIMITS.name} onCommit={(name) => patch({ name })} />
         <label>
           Tipo
-          <select value={r.kind} onChange={(e) => patch({ routeKind: e.target.value as RouteKind })}>
+          <Select value={r.kind} onChange={(e) => patch({ routeKind: e.target.value as RouteKind })}>
             {ROUTE_KINDS.map((k) => (
               <option key={k} value={k}>
                 {ROUTE_KIND_NAMES[k]}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <p className="hint">
           {formatDistanceKm(m.km)} · {travel}
@@ -375,13 +376,13 @@ function Editor({
       <DraftInput label="Texto" value={l.text} maxLength={TEXT_LIMITS.label} onCommit={nonEmpty((text) => patch({ text }))} />
       <label>
         Estilo
-        <select value={l.style ?? 'normal'} onChange={(e) => patch({ style: e.target.value as LabelStyle })}>
+        <Select value={l.style ?? 'normal'} onChange={(e) => patch({ style: e.target.value as LabelStyle })}>
           {LABEL_STYLES.map((st) => (
             <option key={st} value={st}>
               {LABEL_STYLE_NAMES[st]}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <div className="row">
         <DraftInput label="Tamanho" type="number" value={String(l.size)} onCommit={(v) => patch({ size: Number(v) })} />
