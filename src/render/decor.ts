@@ -7,7 +7,7 @@ import { scaleBarSpec } from '../core/scale'
 import { COMPASS_LABEL, COMPASS_R, OVERLAY_MARGIN, SCALE_MAX_FRAC, STACK_GAP, type Corner } from '../core/settings'
 import type { World } from '../core/world'
 import { MAP_FONT } from './fonts'
-import { INK, PAPER } from './palette'
+import { applyTheme, pal } from './palette'
 import { makePath } from './path'
 import { drawPlaces, haloText, type PlacesState } from './places'
 import { drawRoutes } from './routes'
@@ -20,9 +20,9 @@ export interface DecorState extends PlacesState {
 const GRID_ALPHA = 0.35
 const MIN_GRID_PX = 5 // cells smaller than this on screen would only draw a gray blur
 const BACKDROP_ALPHA = 0.8 // paper behind the scale bar and compass, so they read over forests and hatching
-const MOUNT_TINT = 'rgba(110, 70, 30, 0.10)' // frame margin, a touch darker than the map, like a mount
 
 export function drawAnnotations(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+  applyTheme(w.settings.theme)
   if (o.layers.rivers && o.selection?.type === 'river') drawSelectedRiver(ctx, w, o.selection.id)
   drawRoutes(ctx, w, o.layers, o.selection)
   if (o.layers.grid) drawGrid(ctx, w)
@@ -55,7 +55,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, w: World) {
   ctx.beginPath()
   ctx.rect(0, 0, w.width, w.height)
   ctx.clip()
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.globalAlpha = GRID_ALPHA
   ctx.lineWidth = 1 / a // one device pixel at any zoom, and in the PNG
   ctx.stroke(gridMemo.path)
@@ -77,15 +77,15 @@ function drawScaleBar(ctx: CanvasRenderingContext2D, w: World, k: number, textRe
   const y = y0 + head
   ctx.save()
   ctx.globalAlpha = BACKDROP_ALPHA
-  ctx.fillStyle = PAPER
+  ctx.fillStyle = pal.paper
   ctx.fillRect(x - 8 * k, y0 - 4 * k, units + 16 * k, barH + head + 10 * k)
   ctx.globalAlpha = 1
   const parts = 4
   for (let i = 0; i < parts; i++) {
-    ctx.fillStyle = i % 2 ? PAPER : INK
+    ctx.fillStyle = i % 2 ? pal.paper : pal.ink
     ctx.fillRect(x + (i * units) / parts, y, units / parts, barH)
   }
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.lineWidth = 1.2 * k
   ctx.strokeRect(x, y, units, barH)
   if (textReady) {
@@ -107,12 +107,12 @@ function drawCompass(ctx: CanvasRenderingContext2D, w: World, k: number, textRea
   const cy = y + COMPASS_LABEL * k + r
   ctx.save()
   ctx.lineJoin = 'round'
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.lineWidth = 1.2 * k
   ctx.beginPath()
   ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2)
   ctx.globalAlpha = BACKDROP_ALPHA
-  ctx.fillStyle = PAPER
+  ctx.fillStyle = pal.paper
   ctx.fill()
   ctx.globalAlpha = 1
   ctx.stroke()
@@ -121,7 +121,7 @@ function drawCompass(ctx: CanvasRenderingContext2D, w: World, k: number, textRea
     const a = (i * Math.PI) / 4 - Math.PI / 2
     const len = i % 2 ? r * 0.55 : r
     const side = len * 0.2
-    for (const [dir, fill] of [[1, INK], [-1, PAPER]] as const) {
+    for (const [dir, fill] of [[1, pal.ink], [-1, pal.paper]] as const) {
       ctx.beginPath()
       ctx.moveTo(cx, cy)
       ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len)
@@ -151,12 +151,12 @@ function drawFrame(ctx: CanvasRenderingContext2D, w: World, p: number, textReady
     r.rect(-p, -p, W + 2 * p, H + 2 * p)
     r.rect(0, 0, W, H)
   })
-  ctx.fillStyle = PAPER
+  ctx.fillStyle = pal.paper
   ctx.fill(ring, 'evenodd')
-  ctx.fillStyle = MOUNT_TINT
+  ctx.fillStyle = pal.mount
   ctx.fill(ring, 'evenodd')
 
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.lineWidth = p * 0.05
   ctx.strokeRect(...rect(p * 0.12))
   ctx.lineWidth = p * 0.015
@@ -174,7 +174,7 @@ function drawFrame(ctx: CanvasRenderingContext2D, w: World, p: number, textReady
     ctx.lineTo(x, y + d)
     ctx.lineTo(x - d, y)
     ctx.closePath()
-    ctx.fillStyle = INK
+    ctx.fillStyle = pal.ink
     ctx.fill()
   }
 
@@ -205,7 +205,7 @@ function drawSelectedRiver(ctx: CanvasRenderingContext2D, w: World, id: number) 
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.setLineDash([])
-  ctx.strokeStyle = '#9c2f1f'
+  ctx.strokeStyle = pal.selected
   ctx.globalAlpha = 0.48
   ctx.lineWidth = 3 + 3.5 * px
   ctx.beginPath()
@@ -221,8 +221,8 @@ function drawSelectedRiver(ctx: CanvasRenderingContext2D, w: World, id: number) 
 
   // Círculos na nascente e na foz.
   ctx.globalAlpha = 1
-  ctx.fillStyle = PAPER
-  ctx.strokeStyle = '#9c2f1f'
+  ctx.fillStyle = pal.paper
+  ctx.strokeStyle = pal.selected
   ctx.lineWidth = 1.8 * px
   for (const [ex, ey] of [
     [flat[0], flat[1]],

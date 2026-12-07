@@ -10,7 +10,7 @@ import { addIcon, addMarker, addRiver, addRoute } from '../core/items'
 import { findRiverPath } from '../core/rivers'
 import { generateRoads } from '../core/routes'
 import { patchSettings } from '../core/settings'
-import { RIVER, ROAD_INK } from '../render/palette'
+import { PARCHMENT, toGray } from '../render/palette'
 import { renderWorldPng, renderWorldSvg } from './renderHeadless'
 import { MapSession } from './session'
 import { registerRenderTools } from './tools/render'
@@ -129,11 +129,11 @@ describe('renderHeadless', () => {
     let w = generateRoads(base)
     w = addRoute(w, 'sea', [40, 40, 120, 60, 200, 50])![0]
     const withRoutes = renderWorldSvg(w, { layers: { roads: true, seaRoutes: true } })
-    expect(withRoutes).toContain(`stroke="${ROAD_INK}"`)
+    expect(withRoutes).toContain(`stroke="${PARCHMENT.roadInk}"`)
     expect(withRoutes).toContain('stroke-dasharray="8 6"')
 
     const withoutRoutes = renderWorldSvg(w, { layers: { roads: false, seaRoutes: false } })
-    expect(withoutRoutes).not.toContain(`stroke="${ROAD_INK}"`)
+    expect(withoutRoutes).not.toContain(`stroke="${PARCHMENT.roadInk}"`)
     expect(withoutRoutes).not.toContain('stroke-dasharray="8 6"')
   })
 
@@ -145,9 +145,9 @@ describe('renderHeadless', () => {
     const [withRiver] = addRiver(clean, cells, { name: 'Rio Headless' })!
 
     const svgOn = renderWorldSvg(withRiver, { layers: { rivers: true } })
-    expect(svgOn).toContain(`stroke="${RIVER}"`)
+    expect(svgOn).toContain(`stroke="${PARCHMENT.river}"`)
     const svgOff = renderWorldSvg(withRiver, { layers: { rivers: false } })
-    expect(svgOff).not.toContain(`stroke="${RIVER}"`)
+    expect(svgOff).not.toContain(`stroke="${PARCHMENT.river}"`)
 
     for (const template of ['inland', 'coast'] as const) {
       const w = generate({ seed: `headless-${template}`, width: 800, height: 500, cellCount: 1500, continents: 2, waterPct: template === 'inland' ? 15 : 50, template })
@@ -158,4 +158,30 @@ describe('renderHeadless', () => {
       expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true)
     }
   }, 15_000)
+
+  it('applies theme palette to headless base layers (dark, political, print)', () => {
+    // dark: fundo escuro
+    const darkSvg = renderWorldSvg(patchSettings(base, { theme: 'dark' }))
+    expect(darkSvg).toContain('fill="#1f232b"')
+
+    // political com tint: false ainda pinta os reinos com state.color
+    const politicalSvg = renderWorldSvg(patchSettings(base, { theme: 'political' }), { layers: { tint: false } })
+    expect(base.states.length).toBeGreaterThan(0)
+    for (const st of base.states) {
+      expect(politicalSvg).toContain(`fill="${st.color}"`)
+    }
+
+    // print: reinos em cinza sem alterar world.states, mantendo ícones enviados
+    const withIcon = addIcon(patchSettings(base, { theme: 'print' }), 'Brasão', TINY_PNG)!
+    const [printWorld] = addMarker(withIcon[0], 'castle', 500, 300, withIcon[1])
+    const colorsBefore = printWorld.states.map((st) => st.color)
+
+    const printSvg = renderWorldSvg(printWorld, { layers: { tint: true } })
+    for (const st of printWorld.states) {
+      expect(printSvg).not.toContain(st.color)
+      expect(printSvg).toContain(toGray(st.color))
+    }
+    expect(printWorld.states.map((st) => st.color)).toEqual(colorsBefore)
+    expect(printSvg).toContain(`xlink:href="${TINY_PNG}"`)
+  })
 })

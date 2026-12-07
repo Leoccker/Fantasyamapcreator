@@ -3,8 +3,9 @@ import { generate } from '../core/generate'
 import { addLabel, addMarker, addRiver, addRoute, patchItem } from '../core/items'
 import { findRiverPath } from '../core/rivers'
 import { generateRoads } from '../core/routes'
+import { patchSettings } from '../core/settings'
 import { PathData } from './path'
-import { RIVER, ROAD_INK, SEA_ROUTE_INK } from './palette'
+import { PALETTES, PARCHMENT } from './palette'
 import { asCanvas, esc, SvgContext } from './svgContext'
 
 // Node has no Path2D; the recorder only needs it to exist (it reads paths back through makePath).
@@ -119,12 +120,12 @@ describe('gravador SVG', () => {
     const xmlOn = on.body() + on.defsXml()
     expect(xmlOn).not.toMatch(/NaN|undefined|Infinity/)
     expect(tags(xmlOn, /<g /g)).toBe(tags(xmlOn, /<\/g>/g))
-    expect(xmlOn).toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOn).toContain(`stroke="${PARCHMENT.roadInk}"`)
     expect(xmlOn).toContain('stroke-dasharray="4 3.5"') // trilha
     expect(xmlOn).toContain('stroke-dasharray="8 6"') // rota marítima
     expect(xmlOn).toContain('stroke="#9c2f1f"') // seleção da rota
     expect(xmlOn).toContain('stroke-width="3.6"') // vão da ponte
-    expect(SEA_ROUTE_INK).toContain('rgba(')
+    expect(PARCHMENT.seaRouteInk).toContain('rgba(')
 
     // Sem camada de rios, pontes não são desenhadas
     const noRivers = new SvgContext(2)
@@ -134,7 +135,7 @@ describe('gravador SVG', () => {
     const off = new SvgContext(2)
     drawAnnotations(asCanvas(off), w, { layers: { ...DEFAULT_LAYERS, roads: false, seaRoutes: false }, textReady: true, pad: 0 })
     const xmlOff = off.body() + off.defsXml()
-    expect(xmlOff).not.toContain(`stroke="${ROAD_INK}"`)
+    expect(xmlOff).not.toContain(`stroke="${PARCHMENT.roadInk}"`)
     expect(xmlOff).not.toContain('stroke-dasharray="4 3.5"')
     expect(xmlOff).not.toContain('stroke-dasharray="8 6"')
   })
@@ -156,13 +157,37 @@ describe('gravador SVG', () => {
     const xmlOn = on.body() + on.defsXml()
     expect(xmlOn).not.toMatch(/NaN|undefined|Infinity/)
     expect(tags(xmlOn, /<g /g)).toBe(tags(xmlOn, /<\/g>/g))
-    expect(xmlOn).toContain(`stroke="${RIVER}"`)
+    expect(xmlOn).toContain(`stroke="${PARCHMENT.river}"`)
     expect(xmlOn).toContain('stroke="#9c2f1f"')
 
     const off = new SvgContext(2)
     drawLineWork(asCanvas(off), withManual, { ...DEFAULT_LAYERS, rivers: false })
     drawAnnotations(asCanvas(off), withManual, { layers: { ...DEFAULT_LAYERS, rivers: false }, textReady: true, pad: 0, selection: riverSel })
-    expect(off.body()).not.toContain(`stroke="${RIVER}"`)
+    expect(off.body()).not.toContain(`stroke="${PARCHMENT.river}"`)
+  })
+
+  it('aplica o tema do mundo em drawLineWork e drawAnnotations sem deixar a paleta presa', async () => {
+    const { drawLineWork, DEFAULT_LAYERS } = await import('./draw')
+    const { drawAnnotations } = await import('./decor')
+    const base = generateRoads(generate({ seed: 'svg-tema', width: 600, height: 400, continents: 2, waterPct: 50, cellCount: 1500, kingdoms: 3 }))
+    const darkWorld = patchSettings(base, { theme: 'dark' })
+
+    const sDark = new SvgContext(2)
+    drawLineWork(asCanvas(sDark), darkWorld, DEFAULT_LAYERS)
+    drawAnnotations(asCanvas(sDark), darkWorld, { layers: DEFAULT_LAYERS, textReady: true, pad: 24 })
+    const xmlDark = sDark.body()
+    expect(xmlDark).toContain(`fill="${PALETTES.dark.paper}"`)
+    expect(xmlDark).toContain(`stroke="${PALETTES.dark.ink}"`)
+    expect(xmlDark).toContain(`stroke="${PALETTES.dark.river}"`)
+    expect(xmlDark).not.toContain(PARCHMENT.ink)
+
+    const sParchment = new SvgContext(2)
+    drawLineWork(asCanvas(sParchment), base, DEFAULT_LAYERS)
+    drawAnnotations(asCanvas(sParchment), base, { layers: DEFAULT_LAYERS, textReady: true, pad: 24 })
+    const xmlParchment = sParchment.body()
+    expect(xmlParchment).toContain(`fill="${PARCHMENT.paper}"`)
+    expect(xmlParchment).toContain(`stroke="${PARCHMENT.ink}"`)
+    expect(xmlParchment).not.toContain(PALETTES.dark.ink)
   })
 
   it('deduplica imagens iguais em <defs> e referencia com <use> no corpo', () => {

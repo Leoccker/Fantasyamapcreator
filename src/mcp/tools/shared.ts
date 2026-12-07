@@ -8,7 +8,7 @@ import type { BrushTool } from '../../core/brush'
 import { patchItem, removeItem, SEL_TYPES, type Patch, type Sel } from '../../core/items'
 import type { LiveHighlight } from '../../core/liveProtocol'
 import { SIZES } from '../../core/mapSize'
-import { SETTINGS_LIMITS } from '../../core/settings'
+import { SETTINGS_LIMITS, THEMES } from '../../core/settings'
 import { CLIMATE_MODES, LIMITS, PLACE_DENSITIES, WORLD_TEMPLATES, type World } from '../../core/world'
 import { LAYER_IDS, type LayerId } from '../../render/draw'
 import type { MapSession } from '../session'
@@ -90,6 +90,10 @@ export const genInputShape = {
     .describe('Densidade de lugares automáticos (povoados, fortificações, sagrado/magia, perigos): none, low, normal (padrão) ou high.'),
   biomes: z.array(z.string().max(40)).max(32).optional().describe(`Subconjunto de biomas de terra permitidos: ${LAND_BIOME_KEYS.join(', ')}.`),
   title: z.string().max(SETTINGS_LIMITS.title).optional().describe('Título opcional exibido na moldura do mapa.'),
+  theme: z
+    .enum(THEMES)
+    .optional()
+    .describe('Tema visual opcional do mapa: parchment (pergaminho, padrão), nautical (carta náutica), dark (sombrio), political (atlas político) ou print (preto e branco).'),
 }
 
 const HOSTED_SIZE_IDS = SIZE_IDS.filter((id) => id !== 'huge') as ['small', 'medium', 'large']

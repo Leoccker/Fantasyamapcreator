@@ -2,7 +2,7 @@
 // Supports multiple simultaneous pulses (e.g. batch marker placements) and delays animation start until the first
 // painted frame so terrain cache rebuilds never eat the visual feedback.
 import { highlightCenter, type LiveHighlight } from '../core/liveProtocol'
-import { INK, PAPER } from './palette'
+import { PARCHMENT } from './palette'
 import type { Overlay } from './renderer'
 
 const DURATION_MS = 2800
@@ -125,12 +125,12 @@ export function createLiveOverlay(redraw: () => void): LiveOverlay {
         const by = center.y - offsetY - boxH
 
         ctx.globalAlpha = Math.min(1, fade * 1.15)
-        ctx.fillStyle = PAPER
+        ctx.fillStyle = PARCHMENT.paper
         ctx.strokeStyle = `rgb(${VERMILION_RGB})`
         ctx.lineWidth = 2 * cssPx
         ctx.fillRect(bx, by, w, boxH)
         ctx.strokeRect(bx, by, w, boxH)
-        ctx.fillStyle = INK
+        ctx.fillStyle = PARCHMENT.ink
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(text, center.x, by + boxH / 2)

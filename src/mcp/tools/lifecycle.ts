@@ -40,7 +40,12 @@ export function registerLifecycleTools(ctx: ToolContext): void {
         climate: args.climate ?? DEFAULTS.climate,
         placesDensity: args.placesDensity ?? DEFAULTS.placesDensity,
       })
-      if (args.title) world = patchSettings(world, { title: args.title })
+      if (args.title || args.theme) {
+        world = patchSettings(world, {
+          ...(args.title ? { title: args.title } : {}),
+          ...(args.theme ? { theme: args.theme } : {}),
+        })
+      }
       session.setWorld(world, null, { reason: 'generate_world' })
       return jsonResult({ ok: true, summary: inspectWorld(world) })
     },

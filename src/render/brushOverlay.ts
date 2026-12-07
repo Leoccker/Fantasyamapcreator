@@ -1,5 +1,5 @@
 // The brush circle drawn over the map. Cheap by design (no drawWorld), so it can run on every pointer move.
-import { INK } from './palette'
+import { PARCHMENT } from './palette'
 import type { Overlay } from './renderer'
 
 export interface BrushOverlay {
@@ -23,7 +23,7 @@ export function createBrushOverlay(): BrushOverlay {
     ctx.strokeStyle = 'rgba(255, 250, 235, 0.8)'
     ctx.stroke()
     ctx.lineWidth = 1.5 * px
-    ctx.strokeStyle = INK
+    ctx.strokeStyle = PARCHMENT.ink
     if (cursor.dashed) ctx.setLineDash([6 * px, 4 * px])
     ctx.stroke()
     ctx.setLineDash([])

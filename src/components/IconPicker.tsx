@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { DEFAULT_SHAPE_W, ICON_GROUPS, iconDef, SHAPE_PAINTS, type CustomIcon, type MarkerKind } from '../core/icons'
 import { MARKER_SIZE } from '../core/items'
-import { SHAPE_COLORS } from '../render/palette'
+import { PARCHMENT } from '../render/palette'
 
 /** A catalog icon as inline SVG, from the same shapes the map draws. */
 export function IconGlyph({ kind }: { kind: MarkerKind }) {
@@ -12,8 +12,8 @@ export function IconGlyph({ kind }: { kind: MarkerKind }) {
           <path
             key={`${k}${letter}`}
             d={d}
-            fill={paint === 'fill' ? SHAPE_COLORS[color] : 'none'}
-            stroke={paint === 'stroke' ? SHAPE_COLORS[color] : undefined}
+            fill={paint === 'fill' ? PARCHMENT[color] : 'none'}
+            stroke={paint === 'stroke' ? PARCHMENT[color] : undefined}
             strokeWidth={paint === 'stroke' ? w / (MARKER_SIZE / 2) : undefined}
           />
         )),

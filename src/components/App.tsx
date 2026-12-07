@@ -28,6 +28,8 @@ import { Section } from './Section'
 import type { Status } from './StatusMessage'
 import { ToolPanel } from './ToolPanel'
 import { TopBar } from './TopBar'
+import { ThemePicker } from './ThemePicker'
+import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
 import { fileToIconSrc, iconName } from './iconUpload'
 import { svgToLandMask } from './svgRaster'
@@ -537,15 +539,6 @@ export function App() {
             onRerollStateNames={(id) => commit(rerollStateNames(world, id, ++rerollSalt.current), 'Nomes sorteados pela cultura.')}
           />
         </Section>
-        <Section id="layers" title="Camadas">
-          <LayerToggles layers={layers} onChange={setLayers} />
-        </Section>
-        <Section id="map" title="Mapa">
-          <MapSettingsPanel world={world} onPatch={(p) => commit(patchSettings(world, p), 'Configurações do mapa alteradas.', false)} />
-        </Section>
-        <Section id="biomes" title="Biomas">
-          <BiomeLegend />
-        </Section>
       </aside>
       <MapCanvas
         world={world}
@@ -564,6 +557,18 @@ export function App() {
         onRiverDraft={setRiverPointCount}
         riverCommand={riverCommand}
       />
+      <MapDock>
+        <DockPanel title="Camadas">
+          <LayerToggles layers={layers} theme={world.settings.theme} onChange={setLayers} />
+        </DockPanel>
+        <DockPanel title="Mapa">
+          <MapSettingsPanel world={world} onPatch={(p) => commit(patchSettings(world, p), 'Configurações do mapa alteradas.', false)} />
+        </DockPanel>
+        <DockPanel title="Legenda">
+          <BiomeLegend theme={world.settings.theme} />
+        </DockPanel>
+        <ThemePicker theme={world.settings.theme} onChange={(theme) => commit(patchSettings(world, { theme }), 'Estilo do mapa alterado.', false)} />
+      </MapDock>
     </>
   )
 }

@@ -5,15 +5,15 @@ import { findRiverCrossings, type RiverCrossing } from '../core/routes'
 import type { Route, RouteKind, World } from '../core/world'
 import { smooth } from './coast'
 import type { Layers } from './draw'
-import { INK, PAPER, ROAD_INK, SEA_ROUTE_INK, TRAIL_INK } from './palette'
+import { pal } from './palette'
 import { makePath } from './path'
 
-const SELECTED = '#9c2f1f'
+export const ROUTE_INK = { road: 'roadInk', trail: 'trailInk', sea: 'seaRouteInk' } as const
 
-export const ROUTE_STYLE: Record<RouteKind, { color: string; width: number; dash: number[]; haloWidth: number; haloAlpha: number }> = {
-  road: { color: ROAD_INK, width: 1.8, dash: [], haloWidth: 3.2, haloAlpha: 0.55 },
-  trail: { color: TRAIL_INK, width: 1.2, dash: [4, 3.5], haloWidth: 2.2, haloAlpha: 0.45 },
-  sea: { color: SEA_ROUTE_INK, width: 1.25, dash: [8, 6], haloWidth: 0, haloAlpha: 0 },
+export const ROUTE_STYLE: Record<RouteKind, { width: number; dash: number[]; haloWidth: number; haloAlpha: number }> = {
+  road: { width: 1.8, dash: [], haloWidth: 3.2, haloAlpha: 0.55 },
+  trail: { width: 1.2, dash: [4, 3.5], haloWidth: 2.2, haloAlpha: 0.45 },
+  sea: { width: 1.25, dash: [8, 6], haloWidth: 0, haloAlpha: 0 },
 }
 
 type RouteGeom = { pts: number[]; path: Path2D }
@@ -54,7 +54,7 @@ function strokeRoute(ctx: CanvasRenderingContext2D, r: Route, geom: RouteGeom, s
   if (selected) {
     ctx.save()
     ctx.setLineDash([])
-    ctx.strokeStyle = SELECTED
+    ctx.strokeStyle = pal.selected
     ctx.globalAlpha = 0.45
     ctx.lineWidth = st.width + 3.5 * px
     ctx.stroke(geom.path)
@@ -64,14 +64,14 @@ function strokeRoute(ctx: CanvasRenderingContext2D, r: Route, geom: RouteGeom, s
   ctx.save()
   if (st.haloWidth > 0) {
     ctx.setLineDash([])
-    ctx.strokeStyle = PAPER
+    ctx.strokeStyle = pal.paper
     ctx.globalAlpha = st.haloAlpha
     ctx.lineWidth = st.haloWidth
     ctx.stroke(geom.path)
     ctx.globalAlpha = 1
   }
   ctx.setLineDash(st.dash)
-  ctx.strokeStyle = st.color
+  ctx.strokeStyle = pal[ROUTE_INK[r.kind]]
   ctx.lineWidth = st.width
   ctx.stroke(geom.path)
   ctx.restore()
@@ -83,8 +83,8 @@ function strokeRoute(ctx: CanvasRenderingContext2D, r: Route, geom: RouteGeom, s
     ]
     ctx.save()
     ctx.setLineDash([])
-    ctx.fillStyle = PAPER
-    ctx.strokeStyle = SELECTED
+    ctx.fillStyle = pal.paper
+    ctx.strokeStyle = pal.selected
     ctx.lineWidth = 1.8 * px
     for (const [ex, ey] of ends) {
       ctx.beginPath()
@@ -110,7 +110,7 @@ function drawBridge(ctx: CanvasRenderingContext2D, c: RiverCrossing) {
   ctx.setLineDash([])
   // Vão em cor de papel interrompendo o traço do rio sob a ponte.
   ctx.lineCap = 'butt'
-  ctx.strokeStyle = PAPER
+  ctx.strokeStyle = pal.paper
   ctx.lineWidth = 3.6
   ctx.beginPath()
   ctx.moveTo(c.x - tx * half, c.y - ty * half)
@@ -118,7 +118,7 @@ function drawBridge(ctx: CanvasRenderingContext2D, c: RiverCrossing) {
   ctx.stroke()
 
   // Leito da estrada atravessando a ponte.
-  ctx.strokeStyle = ROAD_INK
+  ctx.strokeStyle = pal.roadInk
   ctx.lineWidth = 1.4
   ctx.beginPath()
   ctx.moveTo(c.x - tx * half, c.y - ty * half)
@@ -128,7 +128,7 @@ function drawBridge(ctx: CanvasRenderingContext2D, c: RiverCrossing) {
   // Dois parapeitos laterais com abas abertas (>===<).
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  ctx.strokeStyle = INK
+  ctx.strokeStyle = pal.ink
   ctx.lineWidth = 0.9
   for (const s of [-1, 1]) {
     const ox = nx * off * s

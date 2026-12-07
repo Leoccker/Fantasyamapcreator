@@ -3,7 +3,7 @@ import { Biome, isWaterBiome, relAltitude, type LandBiome } from '../core/biomes
 import type { Mesh } from '../core/mesh'
 import { rngFor } from '../core/rng'
 import type { World } from '../core/world'
-import { CRYSTAL_FILL, INK, MAGIC_FILL, MUSHROOM_FILL, PAPER, TREE_FILL } from './palette'
+import { pal } from './palette'
 
 export type SymbolKind = 'mountain' | 'hill' | 'conifer' | 'tree' | 'swamp' | 'dunes' | 'grass' | 'magicTree' | 'deadTree' | 'crystal' | 'mushroom'
 
@@ -111,7 +111,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.moveTo(x - w / 2, y)
       ctx.lineTo(x - w * 0.08, y - h)
       ctx.lineTo(x + w / 2, y)
-      ctx.fillStyle = PAPER
+      ctx.fillStyle = pal.mountainFill
       ctx.fill()
       ctx.stroke()
       // Shaded east face.
@@ -120,7 +120,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.lineTo(x + w / 2, y)
       ctx.lineTo(x + w * 0.05, y)
       ctx.closePath()
-      ctx.fillStyle = 'rgba(59, 42, 26, 0.28)'
+      ctx.fillStyle = pal.shadow
       ctx.fill()
       break
     }
@@ -128,7 +128,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       const w = h * 1.4
       ctx.moveTo(x - w / 2, y)
       ctx.quadraticCurveTo(x, y - h * 1.1, x + w / 2, y)
-      ctx.fillStyle = PAPER
+      ctx.fillStyle = pal.mountainFill
       ctx.fill()
       ctx.stroke()
       ctx.beginPath()
@@ -142,7 +142,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.lineTo(x + h * 0.45, y - h * 0.2)
       ctx.lineTo(x - h * 0.45, y - h * 0.2)
       ctx.closePath()
-      ctx.fillStyle = TREE_FILL
+      ctx.fillStyle = pal.treeFill
       ctx.fill()
       ctx.stroke()
       ctx.beginPath()
@@ -152,7 +152,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       break
     case 'tree':
       ctx.arc(x, y - h * 0.85, h * 0.5, 0, Math.PI * 2)
-      ctx.fillStyle = TREE_FILL
+      ctx.fillStyle = pal.treeFill
       ctx.fill()
       ctx.stroke()
       ctx.beginPath()
@@ -189,7 +189,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
     case 'magicTree': {
       // Round tree with a small four-point star (a sparkle, not a cross) at its upper right.
       ctx.arc(x, y - h * 0.85, h * 0.5, 0, Math.PI * 2)
-      ctx.fillStyle = MAGIC_FILL
+      ctx.fillStyle = pal.magicFill
       ctx.fill()
       ctx.stroke()
       ctx.beginPath()
@@ -203,7 +203,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.quadraticCurveTo(sx, sy, sx, sy + r)
       ctx.quadraticCurveTo(sx, sy, sx - r, sy)
       ctx.quadraticCurveTo(sx, sy, sx, sy - r)
-      ctx.fillStyle = INK
+      ctx.fillStyle = pal.ink
       ctx.fill()
       break
     }
@@ -234,7 +234,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
         ctx.lineTo(x + (cx + w) * h, y)
         ctx.closePath()
       }
-      ctx.fillStyle = CRYSTAL_FILL
+      ctx.fillStyle = pal.crystalFill
       ctx.fill()
       ctx.stroke()
       break
@@ -243,7 +243,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.moveTo(x - h * 0.6, y - h * 0.5)
       ctx.quadraticCurveTo(x, y - h * 1.45, x + h * 0.6, y - h * 0.5)
       ctx.closePath()
-      ctx.fillStyle = MUSHROOM_FILL
+      ctx.fillStyle = pal.mushroomFill
       ctx.fill()
       ctx.stroke()
       ctx.beginPath()
@@ -254,7 +254,7 @@ export function drawSymbol(ctx: CanvasRenderingContext2D, s: MapSymbol): void {
       ctx.stroke()
       ctx.beginPath()
       ctx.arc(x - h * 0.1, y - h * 0.8, h * 0.09, 0, Math.PI * 2)
-      ctx.fillStyle = INK
+      ctx.fillStyle = pal.ink
       ctx.fill()
       break
   }

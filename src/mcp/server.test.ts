@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseWorld } from '../core/world'
-import { RIVER } from '../render/palette'
+import { PARCHMENT } from '../render/palette'
 import { resolveSafePath } from './session'
 import { parseTextContent, setupClient } from './testHarness'
 
@@ -465,7 +465,7 @@ describe('MCP server end-to-end', () => {
     )
     expect(preview.ok).toBe(true)
     const svgText = await readFile(svgOut, 'utf8')
-    expect(svgText).toContain(`stroke="${RIVER}"`)
+    expect(svgText).toContain(`stroke="${PARCHMENT.river}"`)
     expect(svgText).toContain('mcpLandClip')
 
     // list e inspect_world refletem a contagem de rios manuais
@@ -578,5 +578,71 @@ describe('MCP server end-to-end', () => {
     const beforeUndo = session.world!.markers.length
     await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } })
     expect(session.world!.markers.length).not.toBe(beforeUndo)
+  })
+
+  it('supports visual theme in update_settings, generate_world, and import_svg_outline', async () => {
+    const { client, session } = await setupClient()
+    const islandSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120"><ellipse cx="100" cy="60" rx="65" ry="38" fill="#1a1a1a"/></svg>'
+
+    // generate_world aceita theme opcional
+    const genDark = parseTextContent(
+      await client.callTool({
+        name: 'generate_world',
+        arguments: { seed: 'theme-dark', size: 'small', kingdoms: 1, theme: 'dark', title: 'Terras Sombrias' },
+      }),
+    )
+    expect(genDark.ok).toBe(true)
+    expect(genDark.summary.settings.theme).toBe('dark')
+    expect(session.world!.settings.theme).toBe('dark')
+
+    // generate_world sem theme volta ao padrão (parchment)
+    const genDefault = parseTextContent(
+      await client.callTool({
+        name: 'generate_world',
+        arguments: { seed: 'theme-default', size: 'small', kingdoms: 1 },
+      }),
+    )
+    expect(genDefault.ok).toBe(true)
+    expect(genDefault.summary.settings.theme).toBe('parchment')
+
+    // update_settings aceita tema válido e rejeita inválido pelo zod
+    const updNautical = parseTextContent(
+      await client.callTool({
+        name: 'update_settings',
+        arguments: { theme: 'nautical', title: 'Carta de Solis' },
+      }),
+    )
+    expect(updNautical.ok).toBe(true)
+    expect(updNautical.changed).toBe(true)
+    expect(updNautical.settings.theme).toBe('nautical')
+
+    const updBad = await client.callTool({
+      name: 'update_settings',
+      arguments: { theme: 'xyz' },
+    })
+    expect(updBad.isError).toBe(true)
+    expect(session.world!.settings.theme).toBe('nautical')
+
+    // import_svg_outline sem theme preserva settings anteriores (incluindo theme e title)
+    const impKeep = parseTextContent(
+      await client.callTool({
+        name: 'import_svg_outline',
+        arguments: { svg: islandSvg, seed: 'svg-keep', size: 'small', kingdoms: 1 },
+      }),
+    )
+    expect(impKeep.ok).toBe(true)
+    expect(impKeep.summary.settings.theme).toBe('nautical')
+    expect(impKeep.summary.settings.title).toBe('Carta de Solis')
+
+    // import_svg_outline com theme aplica só o novo tema preservando as demais settings
+    const impOverride = parseTextContent(
+      await client.callTool({
+        name: 'import_svg_outline',
+        arguments: { svg: islandSvg, seed: 'svg-political', size: 'small', kingdoms: 1, theme: 'political' },
+      }),
+    )
+    expect(impOverride.ok).toBe(true)
+    expect(impOverride.summary.settings.theme).toBe('political')
+    expect(impOverride.summary.settings.title).toBe('Carta de Solis')
   })
 })

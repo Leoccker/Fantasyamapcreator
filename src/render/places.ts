@@ -6,10 +6,9 @@ import type { Label, Marker, World } from '../core/world'
 import type { Layers } from './draw'
 import { MAP_FONT } from './fonts'
 import { iconImage } from './iconImages'
-import { INK, PAPER, SEA_INK, SHAPE_COLORS } from './palette'
+import { pal } from './palette'
 import { pathFromData } from './path'
 
-const SELECTED = '#9c2f1f'
 const LABEL_HALO = 0.22 // halo width as a fraction of the label size
 const MARKER_TEXT = { big: 12, other: 10 } // marker name sizes, map units
 const UPLOAD_SIZE = MARKER_SIZE * 1.25 // uploaded pictures have no outline, so they get a little more room
@@ -53,7 +52,7 @@ export function drawPlaces(ctx: CanvasRenderingContext2D, w: World, o: PlacesSta
       }
       if (isSel('marker', m.id)) {
         circle(ctx, m.x, m.y, MARKER_SIZE * 0.85)
-        ctx.strokeStyle = SELECTED
+        ctx.strokeStyle = pal.selected
         ctx.lineWidth = 2 * px
         ctx.stroke()
       }
@@ -66,7 +65,7 @@ function drawLabel(ctx: CanvasRenderingContext2D, l: Label, selected: boolean, p
   const style = l.style ?? 'normal'
   const italic = style === 'sea' || style === 'region'
   const tracking = labelTracking(l.style) * l.size
-  const ink = style === 'sea' ? SEA_INK : INK
+  const ink = style === 'sea' ? pal.seaInk : pal.ink
   const halo = l.size * LABEL_HALO
   const theta = labelArcAngle(l.curve)
 
@@ -110,7 +109,7 @@ function drawStraightLabel(
     haloText(ctx, text, 0, 0, halo, ink)
     if (selected) {
       const wd = ctx.measureText(text).width
-      ctx.strokeStyle = SELECTED
+      ctx.strokeStyle = pal.selected
       ctx.lineWidth = 1.5 * px
       ctx.strokeRect(-wd / 2 - 4, -size / 2 - 3, wd + 8, size + 6)
     }
@@ -126,14 +125,14 @@ function drawStraightLabel(
     positions.push(cursor + widths[i] / 2)
     cursor += widths[i] + tracking
   }
-  ctx.strokeStyle = PAPER
+  ctx.strokeStyle = pal.paper
   ctx.lineWidth = halo
   for (let i = 0; i < chars.length; i++) ctx.strokeText(chars[i], positions[i], 0)
   ctx.fillStyle = ink
   for (let i = 0; i < chars.length; i++) ctx.fillText(chars[i], positions[i], 0)
 
   if (selected) {
-    ctx.strokeStyle = SELECTED
+    ctx.strokeStyle = pal.selected
     ctx.lineWidth = 1.5 * px
     ctx.strokeRect(-totalW / 2 - 4, -size / 2 - 3, totalW + 8, size + 6)
   }
@@ -174,7 +173,7 @@ function drawCurvedLabel(
 
   for (const pass of ['stroke', 'fill'] as const) {
     if (pass === 'stroke') {
-      ctx.strokeStyle = PAPER
+      ctx.strokeStyle = pal.paper
       ctx.lineWidth = halo
     } else {
       ctx.fillStyle = ink
@@ -201,15 +200,15 @@ function drawCurvedLabel(
     ctx.arc(0, r, rOut, baseAng - halfSpan, baseAng + halfSpan)
     ctx.arc(0, r, rIn, baseAng + halfSpan, baseAng - halfSpan, true)
     ctx.closePath()
-    ctx.strokeStyle = SELECTED
+    ctx.strokeStyle = pal.selected
     ctx.lineWidth = 1.5 * px
     ctx.stroke()
   }
 }
 
 /** Ink text with a paper halo, so it stays readable over hatching, forests and borders. */
-export function haloText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, halo: number, ink = INK) {
-  ctx.strokeStyle = PAPER
+export function haloText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, halo: number, ink = pal.ink) {
+  ctx.strokeStyle = pal.paper
   ctx.lineWidth = halo
   ctx.strokeText(text, x, y)
   ctx.fillStyle = ink
@@ -237,10 +236,10 @@ export function drawIcon(ctx: CanvasRenderingContext2D, kind: MarkerKind, x: num
     for (const [letter, paint, color] of SHAPE_PAINTS) {
       if (!style.includes(letter)) continue
       if (paint === 'fill') {
-        ctx.fillStyle = SHAPE_COLORS[color]
+        ctx.fillStyle = pal[color]
         ctx.fill(p)
       } else {
-        ctx.strokeStyle = SHAPE_COLORS[color]
+        ctx.strokeStyle = pal[color]
         ctx.stroke(p)
       }
     }

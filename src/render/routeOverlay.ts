@@ -2,7 +2,8 @@
 import type { RouteKind } from '../core/world'
 import { createSmoothCache, DRAFT_ACCENT, drawAnchors, drawSnapBadge, drawUnreachableLine, strokeFlat } from './draftOverlay'
 import type { Overlay } from './renderer'
-import { ROUTE_STYLE } from './routes'
+import { PARCHMENT } from './palette'
+import { ROUTE_INK, ROUTE_STYLE } from './routes'
 
 export interface RouteOverlayState {
   kind: RouteKind
@@ -44,7 +45,7 @@ export function createRouteOverlay(): RouteOverlay {
       ctx.lineWidth = Math.max(3.4, 4.5 * px)
       strokeFlat(ctx, smoothPoints)
       ctx.setLineDash(st.dash)
-      ctx.strokeStyle = st.color
+      ctx.strokeStyle = PARCHMENT[ROUTE_INK[state.kind]]
       ctx.lineWidth = Math.max(st.width, 2.2 * px)
       strokeFlat(ctx, smoothPoints)
       ctx.setLineDash([])
@@ -55,7 +56,7 @@ export function createRouteOverlay(): RouteOverlay {
       ctx.lineWidth = Math.max(3, 3.8 * px)
       strokeFlat(ctx, smoothPreview)
       ctx.setLineDash([6 * px, 4 * px])
-      ctx.strokeStyle = st.color
+      ctx.strokeStyle = PARCHMENT[ROUTE_INK[state.kind]]
       ctx.globalAlpha = 0.85
       ctx.lineWidth = Math.max(1.5, 2 * px)
       strokeFlat(ctx, smoothPreview)

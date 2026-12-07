@@ -8,7 +8,7 @@ import type { World } from '../core/world'
 import { buildLandGeometry, polylinesToPathData } from '../render/coast'
 import { drawAnnotations } from '../render/decor'
 import { DEFAULT_LAYERS, drawLineWork, type Layers } from '../render/draw'
-import { BIOME_COLORS, PAPER } from '../render/palette'
+import { PALETTES, toGray } from '../render/palette'
 import { fmt } from '../render/path'
 import { asCanvas, esc, SvgContext } from '../render/svgContext'
 import { framePad } from '../render/view'
@@ -74,15 +74,17 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const { coastD, landD } = buildCoastAndLandData(w)
   const waterD = `M0 0h${fmt(w.width)}v${fmt(w.height)}h${fmt(-w.width)}Z${landD}`
 
+  const p = PALETTES[w.settings.theme]
+  // Os fatores de opacidade do headless (água ×1.1, biomas 0.58, reinos 0.28) compensam a falta de desfoque e textura.
   const baseParts: string[] = []
-  baseParts.push(`<rect x="${fmt(-pad)}" y="${fmt(-pad)}" width="${fmt(W)}" height="${fmt(H)}" fill="${PAPER}"/>`)
+  baseParts.push(`<rect x="${fmt(-pad)}" y="${fmt(-pad)}" width="${fmt(W)}" height="${fmt(H)}" fill="${p.paper}"/>`)
   baseParts.push(`<g clip-path="url(#mcpMapClip)">`)
   // Water tint outside land (and inside lakes via evenodd).
-  baseParts.push(`<path d="${waterD}" fill-rule="evenodd" fill="rgb(96,122,128)" fill-opacity="0.22"/>`)
+  baseParts.push(`<path d="${waterD}" fill-rule="evenodd" fill="rgb(${p.waterRgb})" fill-opacity="${+(p.waterAlpha * 1.1).toFixed(3)}"/>`)
 
   // Subtle sea contour ripples around coasts when hatching is enabled.
   if (layers.hatching && coastD) {
-    baseParts.push(`<g mask="url(#mcpSeaMask)" fill="none" stroke="rgb(59,42,26)" stroke-linejoin="round" stroke-linecap="round">`)
+    baseParts.push(`<g mask="url(#mcpSeaMask)" fill="none" stroke="rgb(${p.hatchRgb})" stroke-linejoin="round" stroke-linecap="round">`)
     baseParts.push(`<path d="${coastD}" stroke-width="18" stroke-opacity="0.06"/>`)
     baseParts.push(`<path d="${coastD}" stroke-width="10" stroke-opacity="0.10"/>`)
     baseParts.push(`<path d="${coastD}" stroke-width="4" stroke-opacity="0.16"/>`)
@@ -91,19 +93,19 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
 
   // Soft biome fills clipped to the smoothed land silhouette.
   if (layers.biomes && landD) {
-    const biomeGroups = groupCellPolygons(w, (i) => BIOME_COLORS[w.biome[i] as LandBiome])
-    baseParts.push(`<g clip-path="url(#mcpLandClip)" opacity="0.58">`)
+    const biomeGroups = groupCellPolygons(w, (i) => p.biomes[w.biome[i] as LandBiome])
+    baseParts.push(`<g clip-path="url(#mcpLandClip)" opacity="${+(0.58 * p.biomeStrength).toFixed(3)}">`)
     for (const [color, d] of biomeGroups) {
       baseParts.push(`<path d="${d}" fill="${esc(color)}" stroke="${esc(color)}" stroke-width="0.9" stroke-linejoin="round"/>`)
     }
     baseParts.push(`</g>`)
   }
 
-  // Optional kingdom territory tinting.
-  if (layers.tint && w.states.length && landD) {
-    const colors = new Map(w.states.map((st) => [st.id, st.color]))
+  // Optional kingdom territory tinting (always rendered for themes like political atlas).
+  if ((layers.tint || p.kingdomsAlways) && w.states.length && landD) {
+    const colors = new Map(w.states.map((st) => [st.id, p.gray ? toGray(st.color) : st.color]))
     const stateGroups = groupCellPolygons(w, (i) => colors.get(w.stateId[i]))
-    baseParts.push(`<g clip-path="url(#mcpLandClip)" opacity="0.28">`)
+    baseParts.push(`<g clip-path="url(#mcpLandClip)" opacity="${+(0.28 * p.kingdomStrength).toFixed(3)}">`)
     for (const [color, d] of stateGroups) {
       baseParts.push(`<path d="${d}" fill="${esc(color)}" stroke="${esc(color)}" stroke-width="0.9" stroke-linejoin="round"/>`)
     }
