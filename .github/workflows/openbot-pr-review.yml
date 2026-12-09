@@ -1,0 +1,30 @@
+name: OpenBot PR review
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  notify:
+    # shortcut: PRs from forks get no secrets, so they are skipped; use pull_request_target to cover them
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify OpenBot
+        env:
+          SECRET: ${{ secrets.OPENBOT_WEBHOOK_SECRET }}
+          URL: ${{ vars.OPENBOT_WEBHOOK_URL }}
+        run: |
+          [ -n "$SECRET" ] && [ -n "$URL" ] || { echo "Set the OPENBOT_WEBHOOK_SECRET secret and the OPENBOT_WEBHOOK_URL variable."; exit 1; }
+          jq -c '{type: "pull_request.opened", occurredAt: .pull_request.created_at, data: {
+            repository: .repository.full_name, number: .pull_request.number, title: .pull_request.title,
+            url: .pull_request.html_url, author: .pull_request.user.login,
+            head: .pull_request.head.ref, base: .pull_request.base.ref}}' "$GITHUB_EVENT_PATH" > body.json
+          ts=$(date +%s)
+          id="gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sig=$({ printf '%s.%s.' "$ts" "$id"; cat body.json; } | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $NF}')
+          curl -fsS -X POST "$URL" -H 'Content-Type: application/json' \
+            -H "x-openbot-timestamp: $ts" -H "x-openbot-delivery-id: $id" -H "x-openbot-signature: sha256=$sig" \
+            --data-binary @body.json
