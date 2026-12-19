@@ -1155,6 +1155,8 @@ export function createSubmap(parent: World, options: SubmapOptions): World {
       ? options.title.trim().slice(0, SETTINGS_LIMITS.title)
       : (kingdomTitle ?? parent.settings.title).slice(0, SETTINGS_LIMITS.title)
 
+  const inheritedCities = parent.cities?.filter((c) => keptMarkerIds.has(c.markerId))
+
   let world: World = {
     version: WORLD_VERSION,
     seed,
@@ -1174,6 +1176,7 @@ export function createSubmap(parent: World, options: SubmapOptions): World {
     routes,
     nextId,
     icons,
+    ...(inheritedCities?.length ? { cities: inheritedCities } : {}),
     settings: {
       gridType: parent.settings.gridType,
       gridKm: layout.gridKm,

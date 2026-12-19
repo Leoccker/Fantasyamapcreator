@@ -28,7 +28,8 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
   const n = mesh.n
   const stream = variant ? `states:${variant}` : 'states'
   const rng = rngFor(w.seed, stream)
-  const keptMarkers = w.markers.filter((m) => !m.auto)
+  const cityMarkerIds = new Set((w.cities ?? []).map((c) => c.markerId))
+  const keptMarkers = w.markers.filter((m) => !m.auto || cityMarkerIds.has(m.id))
   const keptLabels = w.labels.filter((l) => !l.auto)
   const namer = makeNamer(rngFor(w.seed, stream + '/names'), [...keptMarkers.map((m) => m.name), ...keptLabels.map((l) => l.text)])
   const px = (i: number) => w.points[2 * i]

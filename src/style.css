@@ -125,8 +125,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .tool-buttons button { padding: 4px 6px; font-size: 0.9rem; }
 .tool-buttons button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .tools .row button { flex: 1; }
-.tools button.primary { background: var(--ink); color: var(--paper); }
-.tools button.primary:hover:not(:disabled) { background: #5a4430; }
+.tools button.primary, .editor button.primary { background: var(--ink); color: var(--paper); font-weight: bold; }
+.tools button.primary:hover:not(:disabled), .editor button.primary:hover:not(:disabled) { background: #5a4430; }
 .topbar button.return-parent { background: var(--ink); color: var(--paper); font-weight: bold; }
 .topbar button.return-parent:hover:not(:disabled) { background: #5a4430; }
 .topbar .submaps-pop { position: relative; }

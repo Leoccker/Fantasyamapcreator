@@ -22,6 +22,7 @@ const WORLD_KEY_MAP = {
   routes: 1,
   nextId: 1,
   icons: 1,
+  cities: 1,
   settings: 1,
 } as const satisfies Record<keyof World, 1>
 
@@ -207,6 +208,11 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
   const markers = listEqual(prev.markers, next.markers) ? prev.markers : next.markers
   const labels = listEqual(prev.labels, next.labels) ? prev.labels : next.labels
   const icons = listEqual(prev.icons, next.icons) ? prev.icons : next.icons
+  const cities =
+    prev.cities === next.cities ||
+    (prev.cities !== undefined && next.cities !== undefined && JSON.stringify(prev.cities) === JSON.stringify(next.cities))
+      ? prev.cities
+      : next.cities
   const settings = shallowEqual(prev.settings, next.settings) ? prev.settings : next.settings
   const params = paramsEqual(prev.params, next.params) ? prev.params : next.params
   if (
@@ -221,12 +227,16 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
     markers === next.markers &&
     labels === next.labels &&
     icons === next.icons &&
+    cities === next.cities &&
     settings === next.settings &&
     params === next.params
   ) {
     return next
   }
-  return { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states, routes, markers, labels, icons, settings, params }
+  const merged: World = { ...next, points, elevation, biome, biomeOverride, stateId, rivers, states, routes, markers, labels, icons, settings, params }
+  if (cities !== undefined) merged.cities = cities
+  else delete merged.cities
+  return merged
 }
 
 /** Focal point of a visual highlight, used for optional camera centering. */
@@ -259,6 +269,16 @@ const REASON_LABELS: Record<string, string> = {
   manage_icons: 'IA atualizou os ícones personalizados.',
   update_settings: 'IA alterou configurações do mapa.',
   create_submap: 'IA gerou um submapa regional.',
+  generate_city: 'IA gerou um mapa de cidade.',
+  'edit_city:patch_city': 'IA atualizou os parâmetros da cidade.',
+  'edit_city:add_iconic': 'IA adicionou um prédio icônico à cidade.',
+  'edit_city:update_iconic': 'IA atualizou um prédio icônico da cidade.',
+  'edit_city:remove_iconic': 'IA removeu um prédio icônico da cidade.',
+  'edit_city:add_poi': 'IA adicionou um POI urbano à cidade.',
+  'edit_city:update_poi': 'IA atualizou um POI urbano da cidade.',
+  'edit_city:remove_poi': 'IA removeu um POI urbano da cidade.',
+  'edit_city:rename_district': 'IA renomeou um bairro da cidade.',
+  'edit_city:delete_city': 'IA removeu um mapa de cidade.',
   undo: 'IA desfez a última alteração.',
   redo: 'IA refez a alteração.',
   browser_edit: 'Mapa sincronizado com outra aba.',

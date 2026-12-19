@@ -10,6 +10,13 @@ export interface TopBarSubmapItem {
   descendantCount: number
 }
 
+export interface TopBarCityItem {
+  markerId: number
+  name: string
+  sizeLabel: string
+  iconicCount: number
+}
+
 type Props = FileActionsProps &
   AutosaveProps & {
     canUndo: boolean
@@ -22,6 +29,9 @@ type Props = FileActionsProps &
     childSubmaps: readonly TopBarSubmapItem[]
     onOpenSubmap(id: string): void
     onDeleteSubmap(id: string): void
+    cities?: readonly TopBarCityItem[]
+    onOpenCity?(markerId: number): void
+    onDeleteCity?(markerId: number): void
     status: Status
     live: LiveSyncController
     onPushLive(): void
@@ -62,6 +72,9 @@ export function TopBar({
   childSubmaps,
   onOpenSubmap,
   onDeleteSubmap,
+  cities = [],
+  onOpenCity,
+  onDeleteCity,
   status,
   live,
   onPushLive,
@@ -137,6 +150,51 @@ export function TopBar({
                   >
                     Excluir
                   </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {cities.length > 0 && onOpenCity && (
+          <details className="pop submaps-pop">
+            <summary
+              className="return-parent"
+              aria-label={`Cidades (${cities.length})`}
+              title="Abrir ou gerenciar mapas de cidades salvos neste mapa"
+            >
+              Cidades ({cities.length})
+            </summary>
+            <ul className="pop-body submap-list">
+              {cities.map((c) => (
+                <li key={c.markerId} className="submap-item">
+                  <button
+                    type="button"
+                    className="submap-open"
+                    onClick={(e) => {
+                      e.currentTarget.closest('details')?.removeAttribute('open')
+                      onOpenCity(c.markerId)
+                    }}
+                  >
+                    <span>{c.name}</span>
+                    <small>
+                      {c.sizeLabel}
+                      {c.iconicCount > 0 ? ` · ${c.iconicCount} icônico${c.iconicCount > 1 ? 's' : ''}` : ''}
+                    </small>
+                  </button>
+                  {onDeleteCity && (
+                    <button
+                      type="button"
+                      className="submap-delete"
+                      aria-label={`Excluir mapa da cidade ${c.name}`}
+                      title="Excluir mapa da cidade (mantém o marcador no mapa)"
+                      onClick={(e) => {
+                        e.currentTarget.closest('details')?.removeAttribute('open')
+                        onDeleteCity(c.markerId)
+                      }}
+                    >
+                      Excluir
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

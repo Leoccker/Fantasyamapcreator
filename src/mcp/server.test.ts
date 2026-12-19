@@ -14,7 +14,7 @@ describe('MCP server end-to-end', () => {
     await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
   })
 
-  it('exposes all 25 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
+  it('exposes all 29 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -24,9 +24,12 @@ describe('MCP server end-to-end', () => {
       'audit_layout',
       'brush_stroke',
       'create_submap',
+      'edit_city',
       'editor_view',
       'find_locations',
+      'generate_city',
       'generate_world',
+      'get_city_info',
       'import_svg_outline',
       'inspect_world',
       'live_preview',
@@ -41,6 +44,7 @@ describe('MCP server end-to-end', () => {
       'query_places',
       'regenerate_kingdoms',
       'regenerate_places',
+      'render_city_preview',
       'render_preview',
       'sample_point',
       'save_world',

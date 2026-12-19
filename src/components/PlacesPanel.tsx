@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { findCity, isCityEligibleKind } from '../core/city'
 import { ICON_GROUP_NAMES, ICON_GROUPS, markerCategory, type IconGroupId } from '../core/icons'
 import { markerKindName, sameSel, selKey, type Patch, type Sel } from '../core/items'
 import { formatDistanceKm, formatTravelDays, measureUnits } from '../core/measure'
@@ -21,6 +22,7 @@ interface Props {
   onAddState(): void
   onRerollStateNames(stateId: number): void
   onCreateKingdomSubmap(stateId: number): void
+  onOpenCity?(markerId: number): void
 }
 
 type PlaceGroupId = 'states' | 'markers' | 'routes' | 'rivers' | 'labels'
@@ -43,7 +45,17 @@ const RIVER_FILTER_OPTIONS: readonly { id: RiverWidth; label: string }[] = [
 const nonEmpty = (f: (v: string) => void) => (v: string) => v.trim() && f(v.trim())
 
 /** "Lugares": kingdoms, markers and labels with search, plus an editor for the selected one. */
-export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onAddState, onRerollStateNames, onCreateKingdomSubmap }: Props) {
+export function PlacesPanel({
+  world,
+  selection,
+  onSelect,
+  onPatch,
+  onDelete,
+  onAddState,
+  onRerollStateNames,
+  onCreateKingdomSubmap,
+  onOpenCity,
+}: Props) {
   const [query, setQuery] = useState('')
   const [closed, setClosed] = useState<Partial<Record<PlaceGroupId, boolean>>>({})
   const [markerFilter, setMarkerFilter] = useState<Record<IconGroupId, boolean>>({
@@ -196,6 +208,7 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
           onDelete={deleteAndRefocus}
           onRerollStateNames={onRerollStateNames}
           onCreateKingdomSubmap={onCreateKingdomSubmap}
+          onOpenCity={onOpenCity}
         />
       )}
     </div>
@@ -246,6 +259,7 @@ function Editor({
   onDelete,
   onRerollStateNames,
   onCreateKingdomSubmap,
+  onOpenCity,
 }: {
   world: World
   sel: Sel
@@ -253,6 +267,7 @@ function Editor({
   onDelete: Props['onDelete']
   onRerollStateNames: Props['onRerollStateNames']
   onCreateKingdomSubmap: Props['onCreateKingdomSubmap']
+  onOpenCity?: Props['onOpenCity']
 }) {
   const patch = (p: Patch) => onPatch(sel, p)
 
@@ -327,6 +342,8 @@ function Editor({
   if (sel.type === 'marker') {
     const m = world.markers.find((x) => x.id === sel.id)
     if (!m) return null
+    const existingCity = findCity(world, m.id)
+    const canHaveCity = Boolean(onOpenCity) && (Boolean(existingCity) || isCityEligibleKind(m.kind))
     return (
       <div className="editor" role="group" aria-label="Editar marcador">
         <DraftInput label="Nome" value={m.name} maxLength={TEXT_LIMITS.name} onCommit={(name) => patch({ name })} />
@@ -335,6 +352,20 @@ function Editor({
           <IconPicker label="Tipo do marcador" kind={m.kind} icon={m.icon} icons={world.icons} onChange={(kind, icon) => patch({ kind, icon: icon ?? 0 })} />
         </details>
         <DraftInput label="Notas" multiline value={m.notes} maxLength={TEXT_LIMITS.notes} onCommit={(notes) => patch({ notes })} />
+        {canHaveCity && (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => onOpenCity?.(m.id)}
+            title={
+              existingCity
+                ? 'Abre o mapa urbano salvo desta cidade com bairros, prédios icônicos e POIs'
+                : 'Gera um mapa urbano detalhado herdando costa, rio, estradas e cultura deste local'
+            }
+          >
+            {existingCity ? 'Abrir mapa da cidade' : 'Gerar mapa da cidade'}
+          </button>
+        )}
         <button type="button" onClick={() => onDelete(sel)}>
           Excluir marcador
         </button>
