@@ -14,7 +14,7 @@ describe('MCP server end-to-end', () => {
     await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
   })
 
-  it('exposes all 24 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
+  it('exposes all 25 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -23,6 +23,7 @@ describe('MCP server end-to-end', () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       'audit_layout',
       'brush_stroke',
+      'create_submap',
       'editor_view',
       'find_locations',
       'generate_world',
@@ -645,4 +646,97 @@ describe('MCP server end-to-end', () => {
     expect(impOverride.summary.settings.theme).toBe('political')
     expect(impOverride.summary.settings.title).toBe('Carta de Solis')
   })
+
+  it('supports create_submap by kingdomId and crop, validates exclusivity, clears filePath, renders/audits, and undoes to exact parent', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-submap-'))
+    tempDirs.push(dir)
+    const { client, session } = await setupClient(dir)
+
+    await client.callTool({
+      name: 'generate_world',
+      arguments: { seed: 'mcp-submap', size: 'small', continents: 2, waterPct: 50, kingdoms: 3, title: 'Mapa Pai' },
+    })
+    const parentFile = path.join(dir, 'pai.json')
+    const savedParent = parseTextContent(await client.callTool({ name: 'save_world', arguments: { filePath: 'pai.json' } }))
+    expect(savedParent.ok).toBe(true)
+    expect(session.filePath).toBe(parentFile)
+    const parentSnapshot = session.world!
+    const targetKingdom = parentSnapshot.states[0]
+
+    // Erros: passar ambos ou nenhum
+    const bothRes = await client.callTool({
+      name: 'create_submap',
+      arguments: { kingdomId: targetKingdom.id, crop: { minX: 100, minY: 100, maxX: 400, maxY: 300 } },
+    })
+    expect(bothRes.isError).toBe(true)
+    expect(session.filePath).toBe(parentFile)
+
+    const noneRes = await client.callTool({ name: 'create_submap', arguments: {} })
+    expect(noneRes.isError).toBe(true)
+    expect(session.filePath).toBe(parentFile)
+
+    // Submapa por kingdomId com afluentes e povoados locais
+    const subByKingdom = parseTextContent(
+      await client.callTool({
+        name: 'create_submap',
+        arguments: {
+          kingdomId: targetKingdom.id,
+          margin: 0.12,
+          size: 'small',
+          detail: 0.5,
+          generateTributaries: true,
+          generateLocalPlaces: true,
+        },
+      }),
+    )
+    expect(subByKingdom.ok).toBe(true)
+    expect(subByKingdom.crop.maxX).toBeGreaterThan(subByKingdom.crop.minX)
+    expect(subByKingdom.crop.maxY).toBeGreaterThan(subByKingdom.crop.minY)
+    expect(subByKingdom.scale.kmPerUnit).toBeLessThan(parentSnapshot.settings.kmPerUnit)
+    expect(subByKingdom.scale.gridKm).toBeGreaterThan(0)
+    expect(subByKingdom.scale.widthKm).toBeGreaterThan(0)
+    expect(subByKingdom.scale.heightKm).toBeGreaterThan(0)
+    expect(subByKingdom.summary.settings.title).toBe(targetKingdom.name)
+
+    // Proteção de filePath: mapa-pai não pode ser sobrescrito por save_world sem filePath
+    expect(session.filePath).toBeNull()
+    const saveWithoutPath = await client.callTool({ name: 'save_world', arguments: {} })
+    expect(saveWithoutPath.isError).toBe(true)
+    const parentOnDisk = parseWorld(await readFile(parentFile, 'utf8'))
+    expect(parentOnDisk.seed).toBe(parentSnapshot.seed)
+    expect(parentOnDisk.settings.title).toBe('Mapa Pai')
+
+    // render_preview e audit_layout funcionam normalmente no submapa
+    const previewRes = await client.callTool({ name: 'render_preview', arguments: { maxWidth: 400 } })
+    expect(previewRes.isError).toBeFalsy()
+    const previewContent = previewRes.content as { type: string; mimeType?: string }[]
+    expect(previewContent.some((c) => c.type === 'image' && c.mimeType === 'image/png')).toBe(true)
+
+    const auditRes = parseTextContent(await client.callTool({ name: 'audit_layout', arguments: {} }))
+    expect(auditRes.ok).toBe(true)
+
+    // undo restaura o mapa-pai exato
+    const undone = parseTextContent(await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } }))
+    expect(undone.changed).toBe(true)
+    expect(session.world).toBe(parentSnapshot)
+    expect(session.world!.settings.title).toBe('Mapa Pai')
+
+    // Submapa por crop explícito e título customizado
+    const subByCrop = parseTextContent(
+      await client.callTool({
+        name: 'create_submap',
+        arguments: {
+          crop: { minX: 100, minY: 100, maxX: 500, maxY: 350 },
+          size: 'small',
+          detail: 0,
+          title: 'Vale do Norte',
+        },
+      }),
+    )
+    expect(subByCrop.ok).toBe(true)
+    expect(subByCrop.crop).toEqual({ minX: 100, minY: 100, maxX: 500, maxY: 350 })
+    expect(subByCrop.summary.settings.title).toBe('Vale do Norte')
+    expect(session.world!.params.region).toBeDefined()
+    expect(session.filePath).toBeNull()
+  }, 20_000)
 })

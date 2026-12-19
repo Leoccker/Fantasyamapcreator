@@ -125,6 +125,20 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .tool-buttons button { padding: 4px 6px; font-size: 0.9rem; }
 .tool-buttons button[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .tools .row button { flex: 1; }
+.tools button.primary { background: var(--ink); color: var(--paper); }
+.tools button.primary:hover:not(:disabled) { background: #5a4430; }
+.topbar button.return-parent { background: var(--ink); color: var(--paper); font-weight: bold; }
+.topbar button.return-parent:hover:not(:disabled) { background: #5a4430; }
+.topbar .submaps-pop { position: relative; }
+.topbar .submaps-pop > summary.return-parent { background: var(--ink); color: var(--paper); font-weight: bold; padding: 6px 10px; border: 1px solid var(--ink); }
+.topbar .submaps-pop > summary.return-parent:hover { background: #5a4430; }
+.submap-list { list-style: none; left: 0; right: auto; min-width: 18rem; width: max-content; max-width: min(26rem, calc(100vw - 16px)); max-height: min(22rem, 60vh); overflow-y: auto; padding: 8px; gap: 6px; }
+.submap-item { display: flex; align-items: stretch; gap: 6px; }
+.submap-open { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: var(--paper); color: var(--ink); border: 1px solid var(--ink); padding: 6px 8px; }
+.submap-open > span { font-weight: bold; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.submap-open > small { font-size: 0.78rem; opacity: 0.8; }
+.submap-delete { flex: none; font-size: 0.8rem; padding: 4px 8px; background: var(--panel); color: var(--ink); border: 1px solid rgba(59, 42, 26, 0.55); opacity: 0.85; }
+.submap-delete:hover:not(:disabled) { background: #f6e2c8; color: var(--error); border-color: var(--error); opacity: 1; }
 .measure-box { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px solid var(--ink); background: var(--paper); }
 .measure-list { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 0.88rem; }
 .measure-list dt { opacity: 0.8; }

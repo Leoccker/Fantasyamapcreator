@@ -1,7 +1,7 @@
 // Shared types and pure helpers for live synchronization between the MCP server and the browser editor.
 // Runs in both Node and browser with zero platform-specific imports.
 import type { Sel } from './items'
-import type { World } from './world'
+import type { GenParams, SubmapRegion, World } from './world'
 
 const WORLD_KEY_MAP = {
   version: 1,
@@ -151,6 +151,43 @@ function listEqual<T extends object>(a: readonly T[], b: readonly T[]): boolean 
   return true
 }
 
+function regionEqual(a: SubmapRegion | undefined, b: SubmapRegion | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.u0 !== b.u0 ||
+    a.v0 !== b.v0 ||
+    a.u1 !== b.u1 ||
+    a.v1 !== b.v1 ||
+    a.rootSeed !== b.rootSeed ||
+    a.rootAspect !== b.rootAspect ||
+    a.cellScale !== b.cellScale
+  ) {
+    return false
+  }
+  if (!numArrayEqual(a.borderDist, b.borderDist)) return false
+  if (!listEqual(a.oceanEdges, b.oceanEdges)) return false
+  if (!listEqual(a.lakeEdges, b.lakeEdges)) return false
+  return true
+}
+
+function paramsEqual(a: GenParams, b: GenParams): boolean {
+  if (a === b) return true
+  if (
+    a.continents !== b.continents ||
+    a.waterPct !== b.waterPct ||
+    a.cellCount !== b.cellCount ||
+    a.kingdoms !== b.kingdoms ||
+    a.template !== b.template ||
+    a.climate !== b.climate ||
+    a.placesDensity !== b.placesDensity
+  ) {
+    return false
+  }
+  if (!numArrayEqual(a.biomes, b.biomes)) return false
+  return regionEqual(a.region, b.region)
+}
+
 /**
  * Reuses identical typed-array, river, state, route, marker, label, icon, settings, and params references from `prev`
  * when deserializing an updated World.
@@ -171,7 +208,7 @@ export function reuseUnchangedWorldData(prev: World | null, next: World): World 
   const labels = listEqual(prev.labels, next.labels) ? prev.labels : next.labels
   const icons = listEqual(prev.icons, next.icons) ? prev.icons : next.icons
   const settings = shallowEqual(prev.settings, next.settings) ? prev.settings : next.settings
-  const params = shallowEqual(prev.params, next.params) ? prev.params : next.params
+  const params = paramsEqual(prev.params, next.params) ? prev.params : next.params
   if (
     points === next.points &&
     elevation === next.elevation &&
@@ -221,12 +258,16 @@ const REASON_LABELS: Record<string, string> = {
   manage_rivers: 'IA atualizou os rios.',
   manage_icons: 'IA atualizou os ícones personalizados.',
   update_settings: 'IA alterou configurações do mapa.',
+  create_submap: 'IA gerou um submapa regional.',
   undo: 'IA desfez a última alteração.',
   redo: 'IA refez a alteração.',
   browser_edit: 'Mapa sincronizado com outra aba.',
   browser_undo: 'Alteração desfeita no navegador.',
   browser_redo: 'Alteração refeita no navegador.',
   browser_replace: 'Novo mapa sincronizado com outra aba.',
+  browser_submap: 'Submapa regional gerado.',
+  browser_return_parent: 'Retornou ao mapa pai.',
+  browser_enter_child: 'Retornou ao submapa.',
   browser_sync: 'Mapa sincronizado com o navegador.',
   browser_keep: 'Alterações locais mantidas no navegador.',
   resync: 'Mapa ressincronizado com o servidor MCP.',

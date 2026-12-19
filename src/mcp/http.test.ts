@@ -66,9 +66,16 @@ describe('hosted MCP over HTTP', () => {
     }
     const gen = tools.find((t) => t.name === 'generate_world')!
     expect(JSON.stringify(gen.inputSchema)).not.toContain('huge')
+    const submap = tools.find((t) => t.name === 'create_submap')!
+    expect(JSON.stringify(submap.inputSchema)).not.toContain('huge')
 
     const huge = await client.callTool({ name: 'generate_world', arguments: { size: 'huge' } })
     expect(huge.isError).toBe(true)
+    const hugeSubmap = await client.callTool({
+      name: 'create_submap',
+      arguments: { crop: { minX: 100, minY: 100, maxX: 500, maxY: 400 }, size: 'huge' },
+    })
+    expect(hugeSubmap.isError).toBe(true)
     const tooWide = await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h1' } }).then(() =>
       client.callTool({ name: 'render_preview', arguments: { maxWidth: 3000 } }),
     )

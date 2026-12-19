@@ -1,22 +1,40 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
 import { generateGazetteer } from '../core/gazetteer'
 import { DEFAULTS, generate, type GenInput } from '../core/generate'
-import { createHistory } from '../core/history'
+import { createHistory, type History } from '../core/history'
 import { generateFromMask } from '../core/importMask'
 import type { PlaceCategory } from '../core/icons'
 import { addIcon, addState, findItem, hasHandEdits, itemCenter, itemExists, patchItem, removeIcon, removeItem, rerollStateNames, type Sel } from '../core/items'
-import { generateKingdoms } from '../core/kingdoms'
+import { generateKingdoms, kingdomBounds, type CropRect } from '../core/kingdoms'
 import { describeLiveReason, highlightCenter, reuseUnchangedWorldData, type LiveViewEvent, type LiveWorldEvent } from '../core/liveProtocol'
 import { radiusDefault, radiusMax, scaleRadius, sizeById, sizeOfWorld } from '../core/mapSize'
-import { measurePath, type MeasurePoint } from '../core/measure'
+import { formatDistanceKm, measurePath, type MeasurePoint } from '../core/measure'
 import { generatePlaces } from '../core/places'
 import { generateAllRoutes } from '../core/routes'
 import { patchSettings } from '../core/settings'
+import { clampSubmapCrop, computeSubmapLayout, createSubmap, type SubmapLayout } from '../core/submap'
+import {
+  addChildSubmap,
+  ancestorsOf,
+  childrenOf,
+  createSubmapTree,
+  getActiveNode,
+  hasEditedInSubtree,
+  hasEditedInTree,
+  removeSubmapNode,
+  resolveRemoteTreeSync,
+  selectNode,
+  syncActiveNode,
+  worldLabel,
+  type ActiveNodeSnapshot,
+  type SubmapTree,
+} from '../core/submapTree'
 import { LIMITS, parseWorld, parseWorldObject, ROUTE_KIND_NAMES, serializeWorld, type World } from '../core/world'
 import { DEFAULT_LAYERS, type Layers } from '../render/draw'
-import { renderPng } from '../render/renderer'
+import { renderPng, type SubmapInset } from '../render/renderer'
+import type { View } from '../render/view'
 import { BiomeLegend } from './BiomeLegend'
 import { ConfirmDiscard } from './ConfirmDiscard'
 import { GeneratorPanel, type GenForm } from './GeneratorPanel'
@@ -26,8 +44,8 @@ import { MapCanvas, type LivePulse } from './MapCanvas'
 import { PlacesPanel } from './PlacesPanel'
 import { Section } from './Section'
 import type { Status } from './StatusMessage'
-import { ToolPanel } from './ToolPanel'
-import { TopBar } from './TopBar'
+import { ToolPanel, type SubmapConfig } from './ToolPanel'
+import { TopBar, type TopBarSubmapItem } from './TopBar'
 import { ThemePicker } from './ThemePicker'
 import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
@@ -92,6 +110,71 @@ function download(blob: Blob, name: string) {
 
 const fileBase = (w: World) => `mapa-${w.seed.replace(/[^\w-]/g, '_') || 'sem-nome'}`
 
+const REPLACE_REASONS = new Set(['generate_world', 'load_world', 'import_svg_outline', 'sync', 'resync', 'browser_replace'])
+
+const DEFAULT_SUBMAP_CONFIG: SubmapConfig = {
+  size: 'medium',
+  detail: 0.65,
+  tributaries: false,
+  localPlaces: false,
+  title: '',
+}
+
+function inferCropFromRegion(parent: World, child: World): CropRect | undefined {
+  const cr = child.params.region
+  if (!cr) return undefined
+  const pr = parent.params.region
+  const pu0 = pr ? pr.u0 : 0
+  const pv0 = pr ? pr.v0 : 0
+  const pu1 = pr ? pr.u1 : 1
+  const pv1 = pr ? pr.v1 : 1
+  const pw = pu1 - pu0
+  const ph = pv1 - pv0
+  if (pw <= 0 || ph <= 0) return undefined
+  const minX = ((cr.u0 - pu0) / pw) * parent.width
+  const maxX = ((cr.u1 - pu0) / pw) * parent.width
+  const minY = ((cr.v0 - pv0) / ph) * parent.height
+  const maxY = ((cr.v1 - pv0) / ph) * parent.height
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxY) ||
+    minX < 0 ||
+    minY < 0 ||
+    maxX > parent.width ||
+    maxY > parent.height ||
+    minX >= maxX ||
+    minY >= maxY
+  ) {
+    return undefined
+  }
+  return { minX, minY, maxX, maxY }
+}
+
+function countDescendants(tree: SubmapTree, nodeId: string): number {
+  const start = tree.nodes[nodeId]
+  if (!start) return 0
+  let count = 0
+  const visited = new Set<string>([nodeId])
+  const stack = [...start.childIds]
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    const node = tree.nodes[id]
+    if (!node) continue
+    count++
+    for (const cid of node.childIds) stack.push(cid)
+  }
+  return count
+}
+
+function focusMapCanvas() {
+  if (typeof document === 'undefined') return
+  requestAnimationFrame(() => document.querySelector<HTMLElement>('.map-canvas')?.focus({ preventScroll: true }))
+}
+
 export function App() {
   const [storage] = useState(browserStorage)
   const [initial] = useState(() => bootFromAutosave(storage, () => timedGenerate(DEFAULTS)))
@@ -130,12 +213,33 @@ export function App() {
   const [routeCommand, setRouteCommand] = useState<RouteCommand | null>(null)
   const [riverPointCount, setRiverPointCount] = useState(0)
   const [riverCommand, setRiverCommand] = useState<RouteCommand | null>(null)
+  const [submapRect, setSubmapRect] = useState<CropRect | null>(null)
+  const [submapConfig, setSubmapConfig] = useState<SubmapConfig>(DEFAULT_SUBMAP_CONFIG)
+  const [toolsOpenKey, setToolsOpenKey] = useState(0)
+  const [pendingView, setPendingView] = useState<{ view: View; n: number } | null>(null)
+  const pendingViewSeq = useRef(0)
   const kingdomVariant = useRef(0) // each "Gerar reinos" click gives a new layout
   const placesVariant = useRef(0) // each "Gerar lugares" click gives a fresh layout
   const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
-  // Every history change goes with a setWorld, which re-renders the undo/redo buttons.
-  const [history] = useState(() => createHistory<World>())
+  // Every history change goes with a setWorld (or replaceHistory), which re-renders the undo/redo buttons.
+  const [history, setHistory] = useState<History<World>>(() => createHistory<World>())
+  const historyRef = useRef<History<World>>(history)
+  const replaceHistory = (h: History<World>) => {
+    historyRef.current = h
+    setHistory(h)
+  }
+  const [submapTree, setSubmapTreeState] = useState<SubmapTree>(() => createSubmapTree(initial.world, initial.edited, history))
+  const submapTreeRef = useRef<SubmapTree>(submapTree)
+  const setSubmapTree = (next: SubmapTree) => {
+    submapTreeRef.current = next
+    setSubmapTreeState(next)
+  }
+  const activeSnap = (): ActiveNodeSnapshot => ({
+    world: worldRef.current,
+    edited: edited.current,
+    history: historyRef.current,
+  })
   // An action (generate/import/sync) waiting for the user to confirm discarding hand edits.
   const [pendingDiscard, setPendingDiscard] = useState<{ onConfirm(): void; onCancel?(): void } | null>(null)
   const liveSyncRef = useRef<LiveSyncController | null>(null)
@@ -143,6 +247,29 @@ export function App() {
 
   const say = (text: string, error = false) => setStatus({ text, error })
   const autosave = useAutosave(storage, world, edited, initial.canSave)
+
+  /** Activates a target node from `nextTree`, keeping history, edited flag, brush scale, selection, measure, submap, pendingView and form in sync. */
+  function activateTree(nextTree: SubmapTree, opts?: { nextView?: View }) {
+    const prev = worldRef.current
+    const target = getActiveNode(nextTree)
+    const next = target.world
+    setSubmapTree(nextTree)
+    replaceHistory(target.history)
+    edited.current = target.edited
+    if (prev.width !== next.width || prev.height !== next.height) {
+      setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, next) }))
+    }
+    setSelection(null)
+    setMeasure({ points: [], cursor: null })
+    setMeasureReset((n) => n + 1)
+    setSubmapRect(null)
+    setSubmapConfig((c) => (c.title ? { ...c, title: '' } : c))
+    if (opts?.nextView) {
+      setPendingView({ view: opts.nextView, n: ++pendingViewSeq.current })
+    }
+    setWorld(next)
+    setForm(toForm(next))
+  }
 
   /** Applies an incoming World update pushed by the MCP live-preview bridge; undoable via the app's history. */
   function applyRemoteWorld(ev: LiveWorldEvent, follow: boolean, worldObj?: Record<string, unknown>) {
@@ -152,18 +279,35 @@ export function App() {
       const apply = () => {
         const prev = worldRef.current
         const merged = reuseUnchangedWorldData(prev, parsed)
-        if (prev.width !== merged.width || prev.height !== merged.height) {
-          setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, merged) }))
-        }
-        history.push(prev)
-        setWorld(merged)
-        if (ev.replaced || merged.points !== prev.points || merged.seed !== prev.seed) {
-          setForm(toForm(merged))
-          setSelection(null)
+        const syncResult = resolveRemoteTreeSync({
+          tree: submapTreeRef.current,
+          snap: activeSnap(),
+          parsed,
+          mergedWithPrev: merged,
+          reason: ev.reason,
+          replaced: ev.replaced,
+          isReplaceReason: REPLACE_REASONS.has(ev.reason),
+          inferCrop: inferCropFromRegion,
+          reuseWorld: reuseUnchangedWorldData,
+        })
+
+        if (syncResult.kind === 'tree') {
+          activateTree(syncResult.tree)
         } else {
-          setSelection((sel) => (itemExists(merged, sel) ? sel : null))
+          if (prev.width !== merged.width || prev.height !== merged.height) {
+            setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, merged) }))
+            setSubmapRect(null)
+          }
+          historyRef.current.push(prev)
+          setWorld(merged)
+          if (ev.replaced || merged.points !== prev.points || merged.seed !== prev.seed) {
+            setForm(toForm(merged))
+            setSelection(null)
+          } else {
+            setSelection((sel) => (itemExists(merged, sel) ? sel : null))
+          }
         }
-        liveSyncRef.current?.markApplied(ev.rev, merged)
+        liveSyncRef.current?.markApplied(ev.rev, syncResult.appliedWorld)
         const highlights = ev.highlights ?? []
         say(describeLiveReason(ev.reason, highlights.at(-1)))
         if (highlights.length) {
@@ -215,31 +359,146 @@ export function App() {
   })
   remoteViewRef.current = handleRemoteView
 
-  /** Replaces the map with a new one (generate/import): history belongs to the old map. */
+  /** Replaces the map with a new one (generate/import): history and submap tree belong to the old map. */
   function show(w: World) {
-    const prev = worldRef.current // read now: the updater runs after setWorld below has moved the ref
-    setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, w) }))
-    history.clear()
-    edited.current = false
-    setSelection(null)
-    setMeasure({ points: [], cursor: null })
-    setMeasureReset((n) => n + 1)
-    setWorld(w)
-    setForm(toForm(w))
+    activateTree(createSubmapTree(w, false, createHistory<World>()))
     liveSync.pushWorld(w, 'browser_replace')
   }
 
+  function startKingdomSubmap(stateId: number) {
+    try {
+      const st = world.states.find((s) => s.id === stateId)
+      const rect = clampSubmapCrop(world, kingdomBounds(world, stateId, 0.1))
+      setSubmapRect(rect)
+      setSubmapConfig((c) => ({ ...c, title: st?.name ?? '' }))
+      setTool('submap')
+      setToolsOpenKey((n) => n + 1)
+      const cx = (rect.minX + rect.maxX) / 2
+      const cy = (rect.minY + rect.maxY) / 2
+      setFocus((f) => ({ x: cx, y: cy, n: (f?.n ?? 0) + 1 }))
+      say(`Área do submapa definida para ${st?.name ?? 'o reino'}. Ajuste o recorte e clique em “Gerar submapa”.`)
+    } catch (err) {
+      say((err as Error).message, true)
+    }
+  }
+
+  function generateSubmapFromRect() {
+    if (!submapRect) return
+    const rect = submapRect
+    const cfg = submapConfig
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    try {
+      const t = performance.now()
+      const sub = createSubmap(worldRef.current, {
+        crop: rect,
+        size: cfg.size,
+        detail: cfg.detail,
+        generateTributaries: cfg.tributaries,
+        generateLocalPlaces: cfg.localPlaces,
+        title: cfg.title.trim() || undefined,
+      })
+      const ms = Math.round(performance.now() - t)
+      activateTree(addChildSubmap(submapTreeRef.current, activeSnap(), { world: sub, crop: rect, label: worldLabel(sub) }))
+      setTool('navigate')
+      say(`Submapa gerado em ${ms} ms · ${sub.points.length / 2} células · ${sub.rivers.length} rios`)
+      liveSync.pushWorld(sub, 'browser_submap')
+      focusMapCanvas()
+    } catch (err) {
+      say(`Não foi possível gerar o submapa: ${(err as Error).message}`, true)
+    }
+  }
+
+  function returnToParent() {
+    const tree = submapTreeRef.current
+    const ancestors = ancestorsOf(tree)
+    const parent = ancestors[0]
+    if (!parent) return
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    const nextParentDepth = ancestors.length - 1
+    activateTree(selectNode(tree, parent.id, activeSnap()))
+    say(`Retornou ao mapa pai: ${parent.label}`)
+    liveSync.pushWorld(parent.world, 'browser_return_parent')
+    if (nextParentDepth === 0) focusMapCanvas()
+  }
+
+  function openChildSubmap(id: string) {
+    const tree = submapTreeRef.current
+    const target = tree.nodes[id]
+    if (!target || id === tree.activeId) return
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    activateTree(selectNode(tree, id, activeSnap()))
+    setTool('navigate')
+    say(`Submapa: ${target.label}`)
+    liveSync.pushWorld(target.world, 'browser_enter_child')
+    focusMapCanvas()
+  }
+
+  function zoomEnterSubmap(id: string, nextView: View) {
+    const tree = submapTreeRef.current
+    const target = tree.nodes[id]
+    if (!target || id === tree.activeId) return
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    activateTree(selectNode(tree, id, activeSnap()), { nextView })
+    say(`Submapa: ${target.label}`)
+    liveSync.pushWorld(target.world, 'browser_enter_child')
+  }
+
+  function zoomExitSubmap(nextView: View) {
+    const tree = submapTreeRef.current
+    const parent = ancestorsOf(tree)[0]
+    if (!parent) return
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    activateTree(selectNode(tree, parent.id, activeSnap()), { nextView })
+    say(`Mapa pai: ${parent.label}`)
+    liveSync.pushWorld(parent.world, 'browser_return_parent')
+  }
+
+  function deleteChildSubmap(id: string) {
+    if (pendingDiscard) {
+      pendingDiscard.onCancel?.()
+      setPendingDiscard(null)
+    }
+    const synced = syncActiveNode(submapTreeRef.current, activeSnap())
+    const node = synced.nodes[id]
+    if (!node || id === synced.rootId) return
+    const run = () => {
+      const latest = syncActiveNode(submapTreeRef.current, activeSnap())
+      const target = latest.nodes[id]
+      if (!target || id === latest.rootId) return
+      setSubmapTree(removeSubmapNode(latest, id))
+      say(`Submapa “${target.label}” excluído.`)
+    }
+    if (hasEditedInSubtree(synced, id)) setPendingDiscard({ onConfirm: run })
+    else run()
+  }
+
   /**
-   * Runs `action` now, or first asks (in a strip under the top bar) when it would throw away hand edits, including imported ones.
-   * Display settings don't count: a new map keeps them.
+   * Runs `action` now, or first asks (in a strip under the top bar) when it would throw away hand edits, including imported ones
+   * or edits in any node of the submap tree. Display settings don't count: a new map keeps them.
    */
   function unlessEdited(action: () => void) {
     if (pendingDiscard) {
       pendingDiscard.onCancel?.()
       setPendingDiscard(null)
     }
-    if (edited.current || hasHandEdits(world)) setPendingDiscard({ onConfirm: action })
-    else action()
+    if (hasEditedInTree(submapTreeRef.current, { world: worldRef.current, edited: edited.current })) {
+      setPendingDiscard({ onConfirm: action })
+    } else action()
   }
 
   /**
@@ -249,7 +508,7 @@ export function App() {
   function commit(w: World, msg = 'Mapa editado.', handEdit = true) {
     if (w === worldRef.current) return
     if (handEdit) edited.current = true
-    history.push(worldRef.current)
+    historyRef.current.push(worldRef.current)
     setWorld(w)
     say(msg)
     liveSync.pushWorld(w, 'browser_edit')
@@ -321,16 +580,26 @@ export function App() {
   if (liveBrush.icon !== undefined && !world.icons.some((i) => i.id === liveBrush.icon)) liveBrush = { ...liveBrush, icon: undefined }
 
   function undo() {
-    const w = history.undo(world)
+    const prev = worldRef.current
+    const w = historyRef.current.undo(prev)
     if (!w) return
+    if (w.width !== prev.width || w.height !== prev.height) {
+      setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, w) }))
+      setSubmapRect(null)
+    }
     setWorld(w)
     say('Desfeito.')
     liveSync.pushWorld(w, 'browser_undo')
   }
 
   function redo() {
-    const w = history.redo(world)
+    const prev = worldRef.current
+    const w = historyRef.current.redo(prev)
     if (!w) return
+    if (w.width !== prev.width || w.height !== prev.height) {
+      setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, w) }))
+      setSubmapRect(null)
+    }
     setWorld(w)
     say('Refeito.')
     liveSync.pushWorld(w, 'browser_redo')
@@ -437,6 +706,41 @@ export function App() {
 
   const measuredPts = measure.cursor ? [...measure.points, measure.cursor] : measure.points
   const measurement = measuredPts.length >= 2 ? measurePath(measuredPts, world.settings, layers.roads ? world.routes : undefined) : null
+  let submapLayout: SubmapLayout | null = null
+  if (submapRect) {
+    try {
+      submapLayout = computeSubmapLayout(world, submapRect, submapConfig.size)
+    } catch {
+      submapLayout = null
+    }
+  }
+  const activeNode = submapTree.nodes[submapTree.activeId]
+  const ancestors = useMemo(() => ancestorsOf(submapTree), [submapTree])
+  const parentNode = ancestors[0]
+  const parentDepth = ancestors.length
+  const parentLabel = parentNode?.label
+  const parentContext = useMemo(() => {
+    if (!parentNode || !activeNode?.crop) return null
+    return { world: parentNode.world, crop: activeNode.crop }
+  }, [parentNode, activeNode?.crop])
+  const directChildren = useMemo(() => childrenOf(submapTree), [submapTree])
+  const submapInsets = useMemo<SubmapInset[]>(
+    () =>
+      directChildren
+        .filter((c): c is typeof c & { crop: CropRect } => !!c.crop)
+        .map((c) => ({ id: c.id, label: c.label, crop: c.crop, world: c.world })),
+    [directChildren],
+  )
+  const childSubmaps = useMemo<TopBarSubmapItem[]>(
+    () =>
+      directChildren.map((c) => ({
+        id: c.id,
+        label: c.label,
+        sizeText: `${formatDistanceKm(c.world.width * c.world.settings.kmPerUnit)} × ${formatDistanceKm(c.world.height * c.world.settings.kmPerUnit)}`,
+        descendantCount: countDescendants(submapTree, c.id),
+      })),
+    [submapTree, directChildren],
+  )
 
   return (
     <>
@@ -459,6 +763,12 @@ export function App() {
           canRedo={history.canRedo()}
           onUndo={undo}
           onRedo={redo}
+          parentDepth={parentDepth}
+          parentLabel={parentLabel}
+          onReturnToParent={returnToParent}
+          childSubmaps={childSubmaps}
+          onOpenSubmap={openChildSubmap}
+          onDeleteSubmap={deleteChildSubmap}
           status={status}
           live={liveSync}
           onPushLive={() => {
@@ -494,7 +804,7 @@ export function App() {
             onGenerateRoads={regenerateRoads}
           />
         </Section>
-        <Section id="tools" title="Ferramentas" defaultOpen>
+        <Section id="tools" title="Ferramentas" defaultOpen openWhen={toolsOpenKey}>
           <ToolPanel
             tool={tool}
             onTool={chooseTool}
@@ -517,6 +827,12 @@ export function App() {
             riverPointCount={riverPointCount}
             onFinishRiver={() => setRiverCommand((c) => ({ type: 'finish', n: (c?.n ?? 0) + 1 }))}
             onCancelRiver={() => setRiverCommand((c) => ({ type: 'cancel', n: (c?.n ?? 0) + 1 }))}
+            submapRect={submapRect}
+            submapLayout={submapLayout}
+            submapConfig={submapConfig}
+            onSubmapConfig={setSubmapConfig}
+            onGenerateSubmap={generateSubmapFromRect}
+            onClearSubmap={() => setSubmapRect(null)}
           />
         </Section>
         <Section id="places" title="Lugares" openWhen={selection}>
@@ -537,6 +853,7 @@ export function App() {
               setBrush({ ...brush, state: s.id })
             }}
             onRerollStateNames={(id) => commit(rerollStateNames(world, id, ++rerollSalt.current), 'Nomes sorteados pela cultura.')}
+            onCreateKingdomSubmap={startKingdomSubmap}
           />
         </Section>
       </aside>
@@ -556,6 +873,14 @@ export function App() {
         routeCommand={routeCommand}
         onRiverDraft={setRiverPointCount}
         riverCommand={riverCommand}
+        submapRect={submapRect}
+        onSubmapRect={setSubmapRect}
+        onConfirmSubmap={generateSubmapFromRect}
+        submapInsets={submapInsets}
+        parentContext={parentContext}
+        pendingView={pendingView}
+        onZoomEnterSubmap={zoomEnterSubmap}
+        onZoomExitSubmap={zoomExitSubmap}
       />
       <MapDock>
         <DockPanel title="Camadas">

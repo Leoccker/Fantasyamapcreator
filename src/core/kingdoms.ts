@@ -282,6 +282,121 @@ export function shrinkState(stateId: Uint16Array, mesh: Neighbors, cells: number
   return changed
 }
 
+export interface CropRect {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+export const MIN_CROP_SIDE = 32
+export const MAX_ASPECT_RATIO = 4
+
+export function expandToSpan(a: number, b: number, targetSpan: number, lo: number, hi: number): [number, number] {
+  const span = Math.min(targetSpan, hi - lo)
+  if (b - a >= span) return [a, b]
+  const mid = (a + b) / 2
+  let na = mid - span / 2
+  let nb = mid + span / 2
+  if (na < lo) {
+    na = lo
+    nb = lo + span
+  } else if (nb > hi) {
+    nb = hi
+    na = hi - span
+  }
+  return [na, nb]
+}
+
+export interface ClampCropOptions {
+  invalidMessage?: string
+  outsideMessage?: string
+  makeError?: (message: string) => Error
+}
+
+/**
+ * Valida e ajusta `rect` aos limites `bounds`, garantindo lado mínimo (>= `MIN_CROP_SIDE`, ou menor se `bounds` for menor)
+ * e proporção <= `MAX_ASPECT_RATIO`.
+ */
+export function clampCropRect(rect: CropRect, bounds: CropRect, opts?: ClampCropOptions): CropRect {
+  const makeError = opts?.makeError ?? ((msg: string) => new Error(msg))
+  if (
+    !Number.isFinite(rect.minX) ||
+    !Number.isFinite(rect.minY) ||
+    !Number.isFinite(rect.maxX) ||
+    !Number.isFinite(rect.maxY) ||
+    rect.maxX <= rect.minX ||
+    rect.maxY <= rect.minY
+  ) {
+    throw makeError(opts?.invalidMessage ?? 'Retângulo de recorte inválido: use coordenadas finitas com maxX > minX e maxY > minY.')
+  }
+
+  let x0 = Math.max(bounds.minX, rect.minX)
+  let y0 = Math.max(bounds.minY, rect.minY)
+  let x1 = Math.min(bounds.maxX, rect.maxX)
+  let y1 = Math.min(bounds.maxY, rect.maxY)
+
+  if (x1 <= x0 || y1 <= y0) {
+    throw makeError(opts?.outsideMessage ?? 'A área de recorte está fora dos limites do mapa.')
+  }
+
+  const minSide = Math.min(MIN_CROP_SIDE, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
+  ;[x0, x1] = expandToSpan(x0, x1, minSide, bounds.minX, bounds.maxX)
+  ;[y0, y1] = expandToSpan(y0, y1, minSide, bounds.minY, bounds.maxY)
+
+  const vw = x1 - x0
+  const vh = y1 - y0
+  if (vw / vh > MAX_ASPECT_RATIO) {
+    ;[y0, y1] = expandToSpan(y0, y1, vw / MAX_ASPECT_RATIO, bounds.minY, bounds.maxY)
+  } else if (vh / vw > MAX_ASPECT_RATIO) {
+    ;[x0, x1] = expandToSpan(x0, x1, vh / MAX_ASPECT_RATIO, bounds.minX, bounds.maxX)
+  }
+
+  return { minX: x0 + 0, minY: y0 + 0, maxX: x1 + 0, maxY: y1 + 0 }
+}
+
+/** Computes the polygon bounding box of a kingdom's territory expanded by a margin. */
+export function kingdomBounds(w: World, kingdomId: number, marginFrac = 0.08): CropRect {
+  if (!w.states.some((st) => st.id === kingdomId)) {
+    throw new Error(`Reino id=${kingdomId} não encontrado.`)
+  }
+  const mesh = getMesh(w)
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let found = false
+
+  for (let i = 0; i < mesh.n; i++) {
+    if (w.stateId[i] !== kingdomId) continue
+    const poly = mesh.polys[i]
+    if (!poly || poly.length < 2) continue
+    found = true
+    for (let k = 0; k < poly.length; k += 2) {
+      const px = poly[k]
+      const py = poly[k + 1]
+      if (px < minX) minX = px
+      if (px > maxX) maxX = px
+      if (py < minY) minY = py
+      if (py > maxY) maxY = py
+    }
+  }
+
+  if (!found) {
+    throw new Error(`Reino id=${kingdomId} não possui território no mapa.`)
+  }
+
+  const bw = maxX - minX
+  const bh = maxY - minY
+  const margin = Math.max(20, marginFrac * Math.max(bw, bh))
+  return {
+    minX: minX - margin,
+    minY: minY - margin,
+    maxX: maxX + margin,
+    maxY: maxY + margin,
+  }
+}
+
 /** Where to look for a kingdom: its capital marker, or the middle of its cells. */
 export function stateCenter(w: World, id: number): [number, number] | null {
   const st = w.states.find((s) => s.id === id)

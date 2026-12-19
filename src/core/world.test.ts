@@ -188,7 +188,8 @@ describe('formato v5 (configurações do mapa)', () => {
 
   it('editar sem mudar nada devolve o mesmo mundo; valores fora do limite são ajustados', () => {
     expect(patchSettings(custom, { gridKm: 12.5 })).toBe(custom)
-    expect(patchSettings(custom, { kmPerUnit: 0 }).settings.kmPerUnit).toBe(0.01)
+    expect(patchSettings(custom, { kmPerUnit: 0 }).settings.kmPerUnit).toBe(0.001)
+    expect(patchSettings(custom, { kmPerUnit: 0.001 }).settings.kmPerUnit).toBe(0.001)
   })
 
   const badSettings: [string, (s: any) => void][] = [
@@ -418,4 +419,62 @@ describe('formato v11 (temas visuais)', () => {
     expect(() => parseWorld(JSON.stringify(missing))).toThrow(WorldParseError)
   })
 
+  it('v11 faz ida e volta com params.region e omite region quando ausente', () => {
+    const plain = JSON.parse(serializeWorld(baseWorld))
+    expect(plain.params.region).toBeUndefined()
+
+    const withRegion = {
+      ...baseWorld,
+      params: {
+        ...baseWorld.params,
+        region: {
+          u0: 0.2,
+          v0: 0.1,
+          u1: 0.6,
+          v1: 0.7,
+          rootSeed: 'mundo-pai',
+          rootAspect: 1.6,
+          borderDist: [0, 2.5, 4, 1.2] as [number, number, number, number],
+          cellScale: 0.25,
+          oceanEdges: [{ side: 'n' as const, from: 0, to: 0.5 }],
+          lakeEdges: [{ side: 'e' as const, from: 0.2, to: 0.4, level: 0.62 }],
+        },
+      },
+    }
+    expect(parseWorld(serializeWorld(withRegion))).toEqual(withRegion)
+  })
+
+  const badRegion: [string, (r: any) => void][] = [
+    ['u0 >= u1', (r) => (r.u0 = 0.8)],
+    ['v0 < 0', (r) => (r.v0 = -0.1)],
+    ['v1 > 1', (r) => (r.v1 = 1.2)],
+    ['rootSeed vazio', (r) => (r.rootSeed = '')],
+    ['rootSeed longo demais', (r) => (r.rootSeed = 'a'.repeat(201))],
+    ['rootAspect <= 0', (r) => (r.rootAspect = 0)],
+    ['borderDist com tamanho errado', (r) => (r.borderDist = [0, 1, 2])],
+    ['borderDist negativo', (r) => (r.borderDist = [0, -1, 2, 3])],
+    ['cellScale <= 0', (r) => (r.cellScale = 0)],
+    ['oceanEdges side inválido', (r) => (r.oceanEdges = [{ side: 'x', from: 0, to: 1 }])],
+    ['oceanEdges from >= to', (r) => (r.oceanEdges = [{ side: 'n', from: 0.7, to: 0.3 }])],
+    ['lakeEdges level fora de 0..1', (r) => (r.lakeEdges = [{ side: 's', from: 0.1, to: 0.4, level: 1.5 }])],
+    ['oceanEdges acima do limite', (r) => (r.oceanEdges = Array.from({ length: 513 }, () => ({ side: 'n', from: 0, to: 0.5 })))],
+    ['oceanEdges ausente', (r) => delete r.oceanEdges],
+  ]
+  it.each(badRegion)('v11 rejeita params.region inválido (%s)', (_, spoil) => {
+    const o = JSON.parse(serializeWorld(baseWorld))
+    o.params.region = {
+      u0: 0.1,
+      v0: 0.1,
+      u1: 0.5,
+      v1: 0.5,
+      rootSeed: 'pai',
+      rootAspect: 1.6,
+      borderDist: [0, 1, 2, 3],
+      cellScale: 0.5,
+      oceanEdges: [],
+      lakeEdges: [],
+    }
+    spoil(o.params.region)
+    expect(() => parseWorld(JSON.stringify(o))).toThrow(WorldParseError)
+  })
 })

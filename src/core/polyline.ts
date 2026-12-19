@@ -74,3 +74,111 @@ export function normalizeFlatPoints(raw: readonly number[], width: number, heigh
   }
   return pts.length >= 4 ? pts : null
 }
+
+export interface ClippedPolyline {
+  points: number[]
+  values?: number[]
+}
+
+/**
+ * Recorta uma polilinha flat [x0, y0, ...] ao retângulo [minX, maxX] × [minY, maxY] via Liang–Barsky exato.
+ * Retorna 0, 1 ou mais sub-polilinhas contínuas caso o traçado saia e reentre no retângulo.
+ * Quando `values` (1 número por vértice) é informado, interpola linearmente nos cortes.
+ */
+export function clipPolylineToRect(
+  pts: readonly number[],
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  values?: readonly number[],
+): ClippedPolyline[] {
+  const n = Math.floor(pts.length / 2)
+  if (n < 2) return []
+  const hasValues = values !== undefined && values.length >= n
+  const out: ClippedPolyline[] = []
+  let curPts: number[] = []
+  let curVals: number[] | undefined
+
+  const pushPt = (x: number, y: number, val?: number) => {
+    const len = curPts.length
+    if (len >= 2 && curPts[len - 2] === x && curPts[len - 1] === y) return
+    curPts.push(x, y)
+    if (hasValues && curVals) curVals.push(val ?? 0)
+  }
+
+  const flush = () => {
+    if (curPts.length >= 4) {
+      out.push(hasValues && curVals ? { points: curPts, values: curVals } : { points: curPts })
+    }
+    curPts = []
+    curVals = hasValues ? [] : undefined
+  }
+
+  const startRun = () => {
+    curPts = []
+    curVals = hasValues ? [] : undefined
+  }
+
+  const clipSegment = (x0: number, y0: number, x1: number, y1: number): [number, number] | null => {
+    const dx = x1 - x0
+    const dy = y1 - y0
+    let t0 = 0
+    let t1 = 1
+    const checks: [number, number][] = [
+      [-dx, x0 - minX],
+      [dx, maxX - x0],
+      [-dy, y0 - minY],
+      [dy, maxY - y0],
+    ]
+    for (const [p, q] of checks) {
+      if (p === 0) {
+        if (q < 0) return null
+      } else {
+        const r = q / p
+        if (p < 0) {
+          if (r > t1) return null
+          if (r > t0) t0 = r
+        } else {
+          if (r < t0) return null
+          if (r < t1) t1 = r
+        }
+      }
+    }
+    return [t0, t1]
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const x0 = pts[2 * i]
+    const y0 = pts[2 * i + 1]
+    const x1 = pts[2 * i + 2]
+    const y1 = pts[2 * i + 3]
+    const seg = clipSegment(x0, y0, x1, y1)
+    if (!seg) {
+      if (curPts.length > 0) flush()
+      continue
+    }
+    const [t0, t1] = seg
+    const ax = t0 === 0 ? x0 : x0 + (x1 - x0) * t0
+    const ay = t0 === 0 ? y0 : y0 + (y1 - y0) * t0
+    const bx = t1 === 1 ? x1 : x0 + (x1 - x0) * t1
+    const by = t1 === 1 ? y1 : y0 + (y1 - y0) * t1
+    const v0 = hasValues ? values[i] : 0
+    const v1 = hasValues ? values[i + 1] : 0
+    const va = hasValues ? v0 + (v1 - v0) * t0 : undefined
+    const vb = hasValues ? v0 + (v1 - v0) * t1 : undefined
+
+    if (curPts.length === 0) {
+      startRun()
+      pushPt(ax, ay, va)
+    } else if (t0 > 0) {
+      flush()
+      startRun()
+      pushPt(ax, ay, va)
+    }
+    pushPt(bx, by, vb)
+    if (t1 < 1) flush()
+  }
+  if (curPts.length > 0) flush()
+  return out
+}

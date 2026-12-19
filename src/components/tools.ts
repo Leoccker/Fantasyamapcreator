@@ -1,10 +1,10 @@
 // The tool table: what each tool is, how the map reacts to it, and which options the panel shows for it.
 import type { BrushTool } from '../core/brush'
 
-export type Tool = 'navigate' | 'select' | 'measure' | BrushTool | 'marker' | 'label' | 'route' | 'river'
+export type Tool = 'navigate' | 'select' | 'measure' | BrushTool | 'marker' | 'label' | 'route' | 'river' | 'submap'
 
 /** Options shown in the tool panel. */
-export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker' | 'measure' | 'route' | 'river'
+export type Control = 'radius' | 'strength' | 'biome' | 'state' | 'marker' | 'measure' | 'route' | 'river' | 'submap'
 
 export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
   | { kind: 'view' } // drag pans
@@ -14,6 +14,7 @@ export type ToolDef = { id: Tool; label: string; controls: Control[] } & (
   | { kind: 'place'; place: 'marker' | 'label' } // a click adds an item
   | { kind: 'route' } // clique-clique traça estrada/trilha/rota marítima pelo menor custo
   | { kind: 'river' } // clique-clique traça rio descendo o relevo ou apaga rio existente
+  | { kind: 'submap' } // arrasta/ajusta recorte para gerar submapa regional
 )
 
 export const TOOLS: ToolDef[] = [
@@ -29,6 +30,7 @@ export const TOOLS: ToolDef[] = [
   { id: 'river', label: 'Rio', kind: 'river', controls: ['river'] },
   { id: 'marker', label: 'Marcador', kind: 'place', place: 'marker', controls: ['marker'] },
   { id: 'label', label: 'Rótulo', kind: 'place', place: 'label', controls: [] },
+  { id: 'submap', label: 'Submapa', kind: 'submap', controls: ['submap'] },
 ]
 
 export const toolDef = (t: Tool): ToolDef => TOOLS.find((d) => d.id === t)!

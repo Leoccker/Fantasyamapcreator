@@ -147,6 +147,7 @@ function dab(s: BrushSession, x: number, y: number, b: Brush): void {
           biomes: s.base.params.biomes,
           template: s.base.params.template,
           climate: s.base.params.climate,
+          region: s.base.params.region,
         }).biome
         s.override[i] = NO_BIOME
         s.biome[i] = s.naturalBiome[i]
@@ -202,7 +203,7 @@ export function previewSession(s: BrushSession): World | null {
   for (const i of s.touched) {
     const below = s.elevation[i] < base.seaLevel
     if (below === base.elevation[i] < base.seaLevel) continue // a lake above sea level stays a lake
-    if (below) biome[i] = base.params.template === 'inland' ? Biome.Lake : Biome.Ocean
+    if (below) biome[i] = base.params.template === 'inland' || base.params.region?.oceanEdges.length === 0 ? Biome.Lake : Biome.Ocean
     else if (isWaterBiome(base.biome[i])) {
       // New land looks like its first land neighbor; the real biome comes with the commit.
       biome[i] = Biome.Grassland
@@ -239,6 +240,7 @@ export function commitSession(s: BrushSession): World | null {
     biomes: base.params.biomes,
     template: base.params.template,
     climate: base.params.climate,
+    region: base.params.region,
   })
   const rivers = mergeDerivedRivers(base.rivers, features.biome, features.rivers)
   const stateId = Uint16Array.from(base.stateId)

@@ -16,6 +16,10 @@ export interface GeneratePlacesOptions {
   categories?: readonly PlaceCategory[]
   /** Variation index: 0 is the seed default used by generate(); UI/MCP regeneration increments it. */
   variant?: number
+  /** Quando true, preserva todos os marcadores existentes (inclusive `auto`) e os inclui no grid espacial e nomes usados. */
+  preserveExisting?: boolean
+  /** Quando informado, gera apenas os tipos de marcador listados. */
+  kinds?: readonly MarkerKind[]
 }
 
 type GeneratedKind = Exclude<MarkerKind, 'capital' | 'poi'>
@@ -905,6 +909,8 @@ export function generatePlaces(w: World, options: GeneratePlacesOptions = {}): W
   const density: PlaceDensity = options.density ?? w.params.placesDensity ?? 'normal'
   const categories = options.categories?.length ? options.categories : PLACE_CATEGORIES
   const catSet = new Set<IconGroupId>(categories)
+  const kindSet = options.kinds ? new Set<MarkerKind>(options.kinds) : null
+  const preserveExisting = options.preserveExisting === true
   const variant = options.variant ?? 0
 
   const capitalIds = new Set<number>()
@@ -914,7 +920,14 @@ export function generatePlaces(w: World, options: GeneratePlacesOptions = {}): W
   let removed = 0
   for (const m of w.markers) {
     const cat = markerCategory(m.kind)
-    const isProtected = !m.auto || m.kind === 'capital' || capitalIds.has(m.id) || cat === 'other' || !catSet.has(cat)
+    const isProtected =
+      preserveExisting ||
+      !m.auto ||
+      m.kind === 'capital' ||
+      capitalIds.has(m.id) ||
+      cat === 'other' ||
+      !catSet.has(cat) ||
+      (kindSet !== null && !kindSet.has(m.kind))
     if (isProtected) kept.push(m)
     else removed++
   }
@@ -971,6 +984,7 @@ export function generatePlaces(w: World, options: GeneratePlacesOptions = {}): W
 
   for (const rule of PLACE_RULES) {
     if (!catSet.has(markerCategory(rule.kind))) continue
+    if (kindSet !== null && !kindSet.has(rule.kind)) continue
     if (kept.length + added.length >= TEXT_LIMITS.items) break
 
     const rng = rngFor(w.seed, `${baseStream}:${rule.kind}`)
