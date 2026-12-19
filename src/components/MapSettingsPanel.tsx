@@ -1,4 +1,5 @@
 import { gridCellUnits } from '../core/grid'
+import { formatDistanceKm } from '../core/measure'
 import {
   CORNER_NAMES,
   CORNERS,
@@ -56,8 +57,8 @@ export function MapSettingsPanel({ world, onPatch }: Props) {
       <DraftInput label="Tamanho da célula (km)" type="number" value={String(s.gridKm)} describedBy={HINT_ID} onCommit={(v) => onPatch({ gridKm: Number(v) })} />
       {/* Live, so "grade ajustada" is announced when a size gets clamped. */}
       <p className="hint" id={HINT_ID} aria-live="polite">
-        Mapa de {Math.round(world.width * s.kmPerUnit).toLocaleString('pt-BR')} × {Math.round(world.height * s.kmPerUnit).toLocaleString('pt-BR')} km.
-        {grid.clamped && ` Grade ajustada para ${(grid.size * s.kmPerUnit).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} km (menor que isso fica ilegível).`}
+        Mapa de {formatDistanceKm(world.width * s.kmPerUnit)} × {formatDistanceKm(world.height * s.kmPerUnit)}.
+        {grid.clamped && ` Grade ajustada para ${formatDistanceKm(grid.size * s.kmPerUnit)} (menor que isso fica ilegível).`}
       </p>
       <div className="row">
         {cornerSelect('Barra de escala', s.scaleCorner, 'scaleCorner')}

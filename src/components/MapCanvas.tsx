@@ -24,6 +24,7 @@ export function MapCanvas({ layers, livePulse, ...interaction }: Props) {
   // Declared first so it runs before useMapInteraction's effects, which need the renderer.
   useEffect(() => {
     const r = createRenderer(canvasRef.current!, layers)
+    r.setSubmaps(interaction.submapInsets ?? [], interaction.tool === 'navigate' || interaction.tool === 'select')
     const liveOverlay = createLiveOverlay(() => r.draw())
     const removeLive = r.addOverlay(liveOverlay.overlay)
     rendererRef.current = r

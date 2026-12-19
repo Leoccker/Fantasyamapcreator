@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
 import { addMarker } from '../core/items'
 import { changedWorldKeys, type LiveViewEvent, type LiveWorldEvent } from '../core/liveProtocol'
+import { createSubmap } from '../core/submap'
 import { parseWorld, serializeWorld, serializeWorldKeys } from '../core/world'
 import { LiveBridge } from './liveBridge'
 import { instanceFile, listInstances } from './liveRegistry'
@@ -320,6 +321,74 @@ describe('LiveBridge', () => {
     } finally {
       deltaSse.close()
       legacySse.close()
+    }
+  })
+
+  it('emits replaced: true and clears stale selection when undo/redo crosses createSubmap', async () => {
+    const session = new MapSession()
+    const bridge = new LiveBridge(session, 'http://localhost:5173')
+    bridges.push(bridge)
+    const status = await bridge.start({ port: 0 })
+
+    const parent = generate({ seed: 'undo-submap-bridge', width: 800, height: 500, cellCount: 1200, continents: 1, waterPct: 45, kingdoms: 2 })
+    session.setWorld(parent, null, { reason: 'generate_world' })
+
+    const deltaSse = await openSse(`${status.url}/events?token=${encodeURIComponent(status.token!)}&delta=1&clientId=tab-sub`)
+    try {
+      await deltaSse.nextEvent() // initial rev 1
+
+      // Edit into a submap (different points array -> replaced: true)
+      session.edit((w) => createSubmap(w, { crop: { minX: 150, minY: 100, maxX: 600, maxY: 380 }, size: 'small', detail: 0.2 }), {
+        reason: 'create_submap',
+      })
+      const subEv = await deltaSse.nextEvent()
+      expect(subEv.replaced).toBe(true)
+      expect(subEv.worldJson).toBeTruthy()
+      expect(subEv.delta).toBeUndefined()
+
+      // Store a selection on the submap
+      const subMarker = session.world!.markers[0] ?? { id: 1 }
+      await fetch(`${status.url}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          clientId: 'tab-sub',
+          mapRev: subEv.rev,
+          selection: { type: 'marker', id: subMarker.id },
+          layers: { rivers: true },
+        }),
+      })
+      expect(bridge.getView('tab-sub')?.selection).toEqual({ type: 'marker', id: subMarker.id })
+
+      // Undo back to parent -> replaced: true, full worldJson, selection cleared
+      expect(session.undo().changed).toBe(true)
+      const undoEv = await deltaSse.nextEvent()
+      expect(undoEv.replaced).toBe(true)
+      expect(undoEv.worldJson).toBeTruthy()
+      expect(undoEv.delta).toBeUndefined()
+      expect(parseWorld(undoEv.worldJson!).seed).toBe(parent.seed)
+      expect(bridge.getView('tab-sub')?.selection).toBeNull()
+
+      // Select something on parent, then redo back into submap -> replaced: true, selection cleared
+      await fetch(`${status.url}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({
+          clientId: 'tab-sub',
+          mapRev: undoEv.rev,
+          selection: { type: 'marker', id: parent.markers[0].id },
+          layers: { rivers: true },
+        }),
+      })
+      expect(session.redo().changed).toBe(true)
+      const redoEv = await deltaSse.nextEvent()
+      expect(redoEv.replaced).toBe(true)
+      expect(redoEv.worldJson).toBeTruthy()
+      expect(redoEv.delta).toBeUndefined()
+      expect(parseWorld(redoEv.worldJson!).params.region).toBeDefined()
+      expect(bridge.getView('tab-sub')?.selection).toBeNull()
+    } finally {
+      deltaSse.close()
     }
   })
 

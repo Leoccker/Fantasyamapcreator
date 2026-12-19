@@ -2,13 +2,24 @@ import { useRef } from 'react'
 import { BIOME_NAMES, LAND_BIOMES, NO_BIOME, type Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
 import { ICON_LIMITS, type CustomIcon } from '../core/icons'
-import { RADIUS_MIN } from '../core/mapSize'
+import type { CropRect } from '../core/kingdoms'
+import { RADIUS_MIN, SIZES, type SizeId } from '../core/mapSize'
 import { formatDistanceKm, formatGridCells, formatTravelDays, TRAVEL_SPEEDS_KM_PER_DAY, type MeasureResult } from '../core/measure'
 import { RIVER_WIDTH_NAMES, RIVER_WIDTHS, type RiverWidth } from '../core/rivers'
+import { SETTINGS_LIMITS } from '../core/settings'
+import type { SubmapLayout } from '../core/submap'
 import { ROUTE_KIND_NAMES, ROUTE_KINDS, type RouteKind, type State } from '../core/world'
 import { IconPicker } from './IconPicker'
 import { toolDef, TOOLS, type Tool } from './tools'
 import { Select } from './Select'
+
+export interface SubmapConfig {
+  size: SizeId
+  detail: number
+  tributaries: boolean
+  localPlaces: boolean
+  title: string
+}
 
 interface Props {
   tool: Tool
@@ -30,6 +41,12 @@ interface Props {
   riverPointCount: number
   onFinishRiver(): void
   onCancelRiver(): void
+  submapRect: CropRect | null
+  submapLayout: SubmapLayout | null
+  submapConfig: SubmapConfig
+  onSubmapConfig(config: SubmapConfig): void
+  onGenerateSubmap(): void
+  onClearSubmap(): void
 }
 
 export function ToolPanel({
@@ -51,12 +68,19 @@ export function ToolPanel({
   riverPointCount,
   onFinishRiver,
   onCancelRiver,
+  submapRect,
+  submapLayout,
+  submapConfig,
+  onSubmapConfig,
+  onGenerateSubmap,
+  onClearSubmap,
 }: Props) {
   const controls = toolDef(tool).controls
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
   const routeKindRef = useRef<HTMLButtonElement>(null)
   const riverModeRef = useRef<HTMLButtonElement>(null)
+  const submapSizeRef = useRef<HTMLButtonElement>(null)
   const full = icons.length >= ICON_LIMITS.count
   const uploaded = icons.find((i) => i.id === brush.icon)
   return (
@@ -284,6 +308,94 @@ export function ToolPanel({
           <p className="hint">
             PNG, JPG, WebP ou GIF. A imagem é reduzida para 64 px e salva no mapa (até {ICON_LIMITS.count} ícones).
           </p>
+        </>
+      )}
+      {controls.includes('submap') && (
+        <>
+          <div className="measure-box" role="status" aria-live="polite">
+            {submapLayout ? (
+              <dl className="measure-list">
+                <dt>Região</dt>
+                <dd>
+                  {formatDistanceKm(submapLayout.widthKm)} × {formatDistanceKm(submapLayout.heightKm)}
+                </dd>
+                <dt>Resolução</dt>
+                <dd>
+                  {submapLayout.width} × {submapLayout.height} · {submapLayout.cellCount.toLocaleString('pt-BR')} células
+                </dd>
+                <dt>Nova escala</dt>
+                <dd>
+                  {submapLayout.kmPerUnit.toLocaleString('pt-BR', { maximumFractionDigits: 4 })} km/u · grade{' '}
+                  {submapLayout.gridKm.toLocaleString('pt-BR', { maximumFractionDigits: 4 })} km
+                </dd>
+              </dl>
+            ) : (
+              <p className="hint">Arraste no mapa para selecionar a região do submapa, ou escolha um reino na seção Lugares.</p>
+            )}
+          </div>
+          <label>
+            Tamanho
+            <Select ref={submapSizeRef} value={submapConfig.size} onChange={(e) => onSubmapConfig({ ...submapConfig, size: e.target.value as SizeId })}>
+              {SIZES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label>
+            <span>Detalhe da costa/relevo: {Math.round(submapConfig.detail * 100)}%</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(submapConfig.detail * 100)}
+              onChange={(e) => onSubmapConfig({ ...submapConfig, detail: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label>
+            Título (opcional)
+            <input
+              type="text"
+              maxLength={SETTINGS_LIMITS.title}
+              value={submapConfig.title}
+              onChange={(e) => onSubmapConfig({ ...submapConfig, title: e.target.value })}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={submapConfig.tributaries}
+              onChange={(e) => onSubmapConfig({ ...submapConfig, tributaries: e.target.checked })}
+            />
+            Gerar afluentes menores
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={submapConfig.localPlaces}
+              onChange={(e) => onSubmapConfig({ ...submapConfig, localPlaces: e.target.checked })}
+            />
+            Gerar novos povoados locais
+          </label>
+          <div className="row">
+            <button type="button" className="primary" disabled={!submapRect} onClick={onGenerateSubmap}>
+              Gerar submapa
+            </button>
+            {submapRect && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearSubmap()
+                  submapSizeRef.current?.focus()
+                }}
+              >
+                Limpar
+              </button>
+            )}
+          </div>
+          <p className="hint">Arraste cantos/bordas para ajustar; Enter gera; Esc ou botão direito limpa.</p>
         </>
       )}
     </div>

@@ -52,6 +52,32 @@ export interface River {
   waypoints?: number[]
 }
 
+export const BORDER_SIDES = ['n', 's', 'w', 'e'] as const
+export type BorderSide = (typeof BORDER_SIDES)[number]
+
+export interface BorderOceanRun {
+  side: BorderSide
+  from: number
+  to: number
+}
+
+export interface BorderLakeRun extends BorderOceanRun {
+  level: number
+}
+
+export interface SubmapRegion {
+  u0: number
+  v0: number
+  u1: number
+  v1: number
+  rootSeed: string
+  rootAspect: number
+  borderDist: [number, number, number, number]
+  cellScale: number
+  oceanEdges: BorderOceanRun[]
+  lakeEdges: BorderLakeRun[]
+}
+
 /**
  * Generation inputs, exactly as requested, so generate({ seed, width, height, ...params }) reproduces the map.
  * Except for a map made from an SVG outline ("Importar mapa"): there they only fill the form for the next "Gerar".
@@ -71,6 +97,8 @@ export interface GenParams {
   climate?: ClimateMode
   /** Densidade de lugares gerados automaticamente; omitido quando 'normal' (padrão). */
   placesDensity?: PlaceDensity
+  /** Contexto regional herdado por submapas (hidrologia de borda, umidade e projeção climática no mapa raiz). */
+  region?: SubmapRegion
 }
 
 /** Allowed [min, max] for GenParams; shared by the UI and import validation. */
@@ -79,7 +107,7 @@ export const LIMITS = {
   waterPct: [5, 95],
   cellCount: [1000, 40000],
   kingdoms: [0, 12],
-} as const satisfies Record<Exclude<keyof GenParams, 'biomes' | 'template' | 'climate' | 'placesDensity'>, readonly [number, number]>
+} as const satisfies Record<Exclude<keyof GenParams, 'biomes' | 'template' | 'climate' | 'placesDensity' | 'region'>, readonly [number, number]>
 
 /** A kingdom. Its cells are the ones whose World.stateId equals its id. */
 export interface State {
@@ -283,6 +311,7 @@ export function parseWorldObject(raw: unknown): World {
   const climate = optEnum(p.climate, 'params.climate', CLIMATE_MODES, 'northCold')
   // v1-v3 files predate markers/places: keep 'none' so regenerating from params reproduces the empty map.
   const placesDensity = version < 4 ? 'none' : optEnum(p.placesDensity, 'params.placesDensity', PLACE_DENSITIES, 'normal')
+  const region = p.region === undefined ? undefined : parseSubmapRegion(p.region)
   const params: GenParams = {
     continents: int(p.continents, 'params.continents', ...LIMITS.continents),
     waterPct: int(p.waterPct, 'params.waterPct', ...LIMITS.waterPct),
@@ -293,6 +322,7 @@ export function parseWorldObject(raw: unknown): World {
     ...(template === undefined ? {} : { template }),
     ...(climate === undefined ? {} : { climate }),
     ...(placesDensity === undefined ? {} : { placesDensity }),
+    ...(region === undefined ? {} : { region }),
   }
   const seaLevel = range(o.seaLevel, 'seaLevel', 0, 1)
 
@@ -323,6 +353,61 @@ export function parseWorldObject(raw: unknown): World {
   const settings = version >= 5 ? parseSettings(o.settings, version) : { ...DEFAULT_SETTINGS }
 
   return { version: WORLD_VERSION, ...terrain, params, biome, rivers, ...places, settings }
+}
+
+export const MAX_BORDER_RUNS = 512
+
+function parseBorderSide(v: unknown, name: string): BorderSide {
+  if (typeof v !== 'string' || !BORDER_SIDES.includes(v as BorderSide)) {
+    throw new WorldParseError(`${name} deve ser ${BORDER_SIDES.join(', ')}.`)
+  }
+  return v as BorderSide
+}
+
+function parseSubmapRegion(v: unknown): SubmapRegion {
+  const o = obj(v, 'params.region')
+  const u0 = range(o.u0, 'params.region.u0', 0, 1)
+  const v0 = range(o.v0, 'params.region.v0', 0, 1)
+  const u1 = range(o.u1, 'params.region.u1', 0, 1)
+  const v1 = range(o.v1, 'params.region.v1', 0, 1)
+  if (!(u0 < u1)) throw new WorldParseError('params.region.u0 deve ser menor que u1.')
+  if (!(v0 < v1)) throw new WorldParseError('params.region.v0 deve ser menor que v1.')
+  const rootSeed = str(o.rootSeed, 'params.region.rootSeed', 200)
+  if (!rootSeed.length) throw new WorldParseError('params.region.rootSeed não pode ser vazio.')
+  const rootAspect = num(o.rootAspect, 'params.region.rootAspect')
+  if (!(rootAspect > 0)) throw new WorldParseError('params.region.rootAspect deve ser maior que zero.')
+  const bd = numArray(o.borderDist, 'params.region.borderDist', 4)
+  if (bd.some((d) => d < 0)) throw new WorldParseError('params.region.borderDist não pode ter valores negativos.')
+  const borderDist: [number, number, number, number] = [bd[0], bd[1], bd[2], bd[3]]
+  const cellScale = num(o.cellScale, 'params.region.cellScale')
+  if (!(cellScale > 0)) throw new WorldParseError('params.region.cellScale deve ser maior que zero.')
+
+  if (!Array.isArray(o.oceanEdges)) throw new WorldParseError('params.region.oceanEdges deve ser uma lista.')
+  if (o.oceanEdges.length > MAX_BORDER_RUNS) throw new WorldParseError(`params.region.oceanEdges: no máximo ${MAX_BORDER_RUNS} trechos.`)
+  const oceanEdges: BorderOceanRun[] = o.oceanEdges.map((item, k) => {
+    const label = `params.region.oceanEdges[${k}]`
+    const r = obj(item, label)
+    const side = parseBorderSide(r.side, `${label}.side`)
+    const from = range(r.from, `${label}.from`, 0, 1)
+    const to = range(r.to, `${label}.to`, 0, 1)
+    if (!(from < to)) throw new WorldParseError(`${label}: from deve ser menor que to.`)
+    return { side, from, to }
+  })
+
+  if (!Array.isArray(o.lakeEdges)) throw new WorldParseError('params.region.lakeEdges deve ser uma lista.')
+  if (o.lakeEdges.length > MAX_BORDER_RUNS) throw new WorldParseError(`params.region.lakeEdges: no máximo ${MAX_BORDER_RUNS} trechos.`)
+  const lakeEdges: BorderLakeRun[] = o.lakeEdges.map((item, k) => {
+    const label = `params.region.lakeEdges[${k}]`
+    const r = obj(item, label)
+    const side = parseBorderSide(r.side, `${label}.side`)
+    const from = range(r.from, `${label}.from`, 0, 1)
+    const to = range(r.to, `${label}.to`, 0, 1)
+    if (!(from < to)) throw new WorldParseError(`${label}: from deve ser menor que to.`)
+    const level = range(r.level, `${label}.level`, 0, 1)
+    return { side, from, to, level }
+  })
+
+  return { u0, v0, u1, v1, rootSeed, rootAspect, borderDist, cellScale, oceanEdges, lakeEdges }
 }
 
 function parseSettings(v: unknown, version: number): MapSettings {

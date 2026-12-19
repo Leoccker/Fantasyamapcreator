@@ -3,18 +3,33 @@
 // When zoomed in and idle, the visible part is re-drawn at screen resolution ("detail") so it stays sharp.
 // Markers and labels are not in the cache: they are drawn every frame (see places.ts).
 import type { Sel } from '../core/items'
+import type { CropRect } from '../core/kingdoms'
 import { sizeById } from '../core/mapSize'
+import { smoothstep } from '../core/math'
 import { getMesh } from '../core/mesh'
 import type { World } from '../core/world'
-import { drawAnnotations } from './decor'
+import { drawAnnotations, drawMapContent, drawMapFurniture } from './decor'
 import { patchRects } from './dirtyRect'
 import { drawWorld, MAP_LAYERS, type Layers } from './draw'
-import { fontsReady } from './fonts'
+import { fontsReady, MAP_FONT } from './fonts'
 import { iconsReady, onIconLoad } from './iconImages'
+import { applyTheme, pal } from './palette'
 import type { PlacesState } from './places'
 import { framePad, HOME, transform, type View } from './view'
 
 export type Overlay = (ctx: CanvasRenderingContext2D, view: View) => void
+
+export interface SubmapInset {
+  id: string
+  label: string
+  crop: CropRect
+  world: World
+}
+
+/** Fração do viewport em que o submapa começa a aparecer sobre o mapa pai. */
+export const LOD_FADE_START = 0.14
+/** Fração do viewport em que o submapa fica 100% opaco sobre o mapa pai. */
+export const LOD_FADE_FULL = 0.42
 
 export interface Renderer {
   setWorld(w: World): void
@@ -29,6 +44,8 @@ export interface Renderer {
   setSelection(s: Sel | null): void
   /** Draws one marker/label at a temporary position while it is dragged; cleared by the next setWorld. */
   setDrag(d: PlacesState['drag']): void
+  /** Define os submapas filhos exibidos como molduras/insets LOD progressivos sobre o mapa pai. */
+  setSubmaps(insets: readonly SubmapInset[], interactiveLod?: boolean): void
   /** Returns a function that removes the overlay. */
   addOverlay(fn: Overlay): () => void
   destroy(): void
@@ -87,6 +104,9 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
   let textReady = false
   let previewing = false
   let patch: HTMLCanvasElement | null = null
+  let submaps: readonly SubmapInset[] = []
+  let submapsLod = false
+  const insetCache = new Map<string, { world: World; layersKey: string; textReady: boolean; scale: number; canvas: HTMLCanvasElement }>()
 
   const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
   // Maps bigger than Grande are cached at 1x (an Enorme one at 2x would take ~100 MB); zoomed views get the sharp detail render.
@@ -126,7 +146,88 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
       ctx.imageSmoothingQuality = view.zoom > 1 ? 'low' : 'high' // zoomed in it's a stand-in until the sharp re-draw
       ctx.drawImage(cache, 0, 0, world.width, world.height)
     }
-    drawAnnotations(ctx, world, { layers, textReady, selection, drag, pad: framePad(world, layers.frame) })
+    const pad = framePad(world, layers.frame)
+    drawMapContent(ctx, world, { layers, textReady, selection, drag, pad })
+    if (submaps.length > 0 && cw > 0 && ch > 0 && s > 0) {
+      const visMinX = -ox / s
+      const visMinY = -oy / s
+      const visMaxX = (cw - ox) / s
+      const visMaxY = (ch - oy) / s
+      const childLayers: Layers = { ...layers, frame: false, scale: false, compass: false }
+      const layersKey = (Object.keys(childLayers) as (keyof Layers)[])
+        .sort()
+        .map((k) => (childLayers[k] ? '1' : '0'))
+        .join('')
+      // Maiores primeiro para que submapas menores fiquem por cima em caso de sobreposição.
+      const ordered = [...submaps].sort(
+        (a, b) => (b.crop.maxX - b.crop.minX) * (b.crop.maxY - b.crop.minY) - (a.crop.maxX - a.crop.minX) * (a.crop.maxY - a.crop.minY),
+      )
+      for (const inset of ordered) {
+        const cropW = inset.crop.maxX - inset.crop.minX
+        const cropH = inset.crop.maxY - inset.crop.minY
+        if (cropW <= 0 || cropH <= 0) continue
+        if (inset.crop.maxX <= visMinX || inset.crop.minX >= visMaxX || inset.crop.maxY <= visMinY || inset.crop.minY >= visMaxY) continue
+        const coverage = Math.max((cropW * s) / cw, (cropH * s) / ch)
+        const alpha = submapsLod ? smoothstep(LOD_FADE_START, LOD_FADE_FULL, coverage) : 0
+        if (alpha > 0.01 && inset.world.width > 0 && inset.world.height > 0) {
+          const insetScale = Math.min(scaleFor(inset.world), 1.5, MAX_CANVAS / Math.max(inset.world.width, inset.world.height))
+          let entry = insetCache.get(inset.id)
+          if (
+            !entry ||
+            entry.world !== inset.world ||
+            entry.layersKey !== layersKey ||
+            entry.textReady !== textReady ||
+            entry.scale !== insetScale
+          ) {
+            const c = renderTo(inset.world, insetScale, childLayers, entry?.canvas, 0)
+            const ic = c.getContext('2d')!
+            ic.setTransform(insetScale, 0, 0, insetScale, 0, 0)
+            drawMapContent(ic, inset.world, { layers: childLayers, textReady, selection: null, drag: null, pad: 0 })
+            entry = { world: inset.world, layersKey, textReady, scale: insetScale, canvas: c }
+            insetCache.set(inset.id, entry)
+          }
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(inset.crop.minX, inset.crop.minY, cropW, cropH)
+          ctx.clip()
+          ctx.globalAlpha = alpha
+          ctx.drawImage(entry.canvas, inset.crop.minX, inset.crop.minY, cropW, cropH)
+          ctx.restore()
+        }
+        // Moldura cartográfica sutil dos submapas (restaura a paleta do pai após desenhar o filho).
+        applyTheme(world.settings.theme)
+        if (alpha < 0.92) {
+          const outlineAlpha = 1 - alpha * 0.85
+          ctx.save()
+          ctx.lineWidth = 1.5 / s
+          ctx.setLineDash([6 / s, 4 / s])
+          ctx.strokeStyle = pal.ink
+          ctx.globalAlpha = outlineAlpha * 0.72
+          ctx.strokeRect(inset.crop.minX, inset.crop.minY, cropW, cropH)
+          ctx.setLineDash([])
+          if (cropW * s >= 64 && textReady && inset.label) {
+            const fontSize = 11 / s
+            const padX = 5 / s
+            const padY = 2.5 / s
+            ctx.font = `${fontSize}px ${MAP_FONT}`
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'top'
+            const tw = ctx.measureText(inset.label).width
+            const bx = inset.crop.minX + 4 / s
+            const by = inset.crop.minY + 4 / s
+            ctx.fillStyle = pal.paper
+            ctx.globalAlpha = outlineAlpha * 0.88
+            ctx.fillRect(bx, by, tw + padX * 2, fontSize + padY * 2)
+            ctx.fillStyle = pal.ink
+            ctx.globalAlpha = outlineAlpha * 0.92
+            ctx.fillText(inset.label, bx + padX, by + padY)
+          }
+          ctx.restore()
+        }
+      }
+    }
+    applyTheme(world.settings.theme)
+    drawMapFurniture(ctx, world, { layers, textReady, selection, drag, pad })
     for (const fn of overlays) fn(ctx, view)
   }
 
@@ -240,6 +341,15 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
       drag = d
       schedule()
     },
+    setSubmaps(insets, interactiveLod = false) {
+      submaps = [...insets]
+      submapsLod = interactiveLod
+      const keep = new Set(insets.map((i) => i.id))
+      for (const id of insetCache.keys()) {
+        if (!keep.has(id)) insetCache.delete(id)
+      }
+      schedule()
+    },
     addOverlay(fn) {
       overlays.add(fn)
       schedule()
@@ -251,6 +361,7 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
     destroy() {
       destroyed = true
       overlays.clear()
+      insetCache.clear()
       cancelAnimationFrame(frame)
       clearTimeout(detailTimer)
       resize.disconnect()

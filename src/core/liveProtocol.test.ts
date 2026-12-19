@@ -79,11 +79,45 @@ describe('liveProtocol', () => {
     expect(describeLiveReason('generate_world')).toContain('novo mapa')
     expect(describeLiveReason('import_svg_outline')).toContain('SVG')
     expect(describeLiveReason('manage_icons')).toContain('ícones')
+    expect(describeLiveReason('create_submap')).toContain('submapa')
+    expect(describeLiveReason('browser_submap')).toContain('Submapa')
+    expect(describeLiveReason('browser_return_parent')).toContain('mapa pai')
     expect(describeLiveReason('browser_undo')).toContain('desfeita')
     expect(describeLiveReason('browser_redo')).toContain('refeita')
     expect(describeLiveReason('browser_replace')).toContain('Novo mapa')
     expect(describeLiveReason('browser_sync')).toContain('navegador')
     expect(describeLiveReason('browser_keep')).toContain('mantidas')
     expect(describeLiveReason('resync')).toContain('ressincronizado')
+  })
+
+  it('reuses params reference when params.region is structurally identical after JSON round-trip', () => {
+    const base = generate({ seed: 'proto-reg', width: 1000, height: 625, cellCount: 1500, continents: 2, waterPct: 55, kingdoms: 2 })
+    const withRegion = {
+      ...base,
+      params: {
+        ...base.params,
+        region: {
+          u0: 0.2,
+          v0: 0.2,
+          u1: 0.6,
+          v1: 0.6,
+          rootSeed: 'proto-reg',
+          rootAspect: 1.6,
+          borderDist: [0, 1.5, 2, 0.5] as [number, number, number, number],
+          cellScale: 0.4,
+          oceanEdges: [{ side: 'w' as const, from: 0.1, to: 0.9 }],
+          lakeEdges: [{ side: 'e' as const, from: 0.3, to: 0.5, level: 0.55 }],
+        },
+      },
+    }
+    const deserialized = parseWorld(serializeWorld(withRegion))
+    expect(deserialized.params).not.toBe(withRegion.params)
+    const merged = reuseUnchangedWorldData(withRegion, deserialized)
+    expect(merged.params).toBe(withRegion.params)
+
+    // Changing a nested edge run replaces params reference
+    deserialized.params.region!.oceanEdges[0].to = 0.8
+    const changed = reuseUnchangedWorldData(withRegion, deserialized)
+    expect(changed.params).not.toBe(withRegion.params)
   })
 })

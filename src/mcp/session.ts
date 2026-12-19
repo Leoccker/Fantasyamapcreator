@@ -89,7 +89,7 @@ export class MapSession {
     this.emit(world, true, meta)
   }
 
-  setFilePath(filePath: string): void {
+  setFilePath(filePath: string | null): void {
     this.path = filePath
   }
 
@@ -99,7 +99,7 @@ export class MapSession {
     if (next === prev) return { world: prev, changed: false }
     this.history.push(prev)
     this.current = next
-    this.emit(next, false, meta)
+    this.emit(next, next.points !== prev.points, meta)
     return { world: next, changed: true }
   }
 
@@ -126,7 +126,7 @@ export class MapSession {
     const restored = this.history.undo(prev)
     if (!restored) return { world: prev, changed: false }
     this.current = restored
-    this.emit(restored, false, { reason: 'undo', ...meta })
+    this.emit(restored, restored.points !== prev.points, { reason: 'undo', ...meta })
     return { world: restored, changed: true }
   }
 
@@ -135,7 +135,7 @@ export class MapSession {
     const restored = this.history.redo(prev)
     if (!restored) return { world: prev, changed: false }
     this.current = restored
-    this.emit(restored, false, { reason: 'redo', ...meta })
+    this.emit(restored, restored.points !== prev.points, { reason: 'redo', ...meta })
     return { world: restored, changed: true }
   }
 

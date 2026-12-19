@@ -4,7 +4,7 @@
 import { isWaterBiome, relAltitude } from './biomes'
 import { MinHeap } from './heap'
 import { getMesh, isLand, type Mesh } from './mesh'
-import { cellDist, normalizeFlatPoints, polylineLength, polylineMidpoint } from './polyline'
+import { cellDist, distToSegmentSq, normalizeFlatPoints, polylineLength, polylineMidpoint } from './polyline'
 import { round, TEXT_LIMITS, type River, type World } from './world'
 
 export const RIVER_WIDTHS = ['narrow', 'medium', 'wide'] as const
@@ -137,6 +137,101 @@ export function isRiverMouthCell(
   return false
 }
 
+interface RiverCorridor {
+  ax: number
+  ay: number
+  bx: number
+  by: number
+  maxCorridor: number
+}
+
+/**
+ * A* fluvial unificado sobre a malha de Voronoi.
+ * Com `corridor`, usa estruturas esparsas (Map/Set) para custo O(células visitadas) em vez de O(n).
+ * Sem `corridor`, usa arrays densos para travessias longas sem limite espacial.
+ */
+function runRiverAStar(
+  w: Pick<World, 'points' | 'elevation' | 'seaLevel' | 'biome' | 'width' | 'height'>,
+  startCell: number,
+  goalCell: number,
+  opts?: { blocked?: ReadonlySet<number>; corridor?: RiverCorridor },
+): number[] | null {
+  const mesh = getMesh(w)
+  const n = mesh.n
+  if (startCell < 0 || startCell >= n || goalCell < 0 || goalCell >= n) return null
+  if (!isLand(w, startCell)) return null
+  if (startCell === goalCell) return [startCell]
+
+  const blocked = opts?.blocked
+  const corridor = opts?.corridor
+  const maxCorridorSq = corridor ? corridor.maxCorridor * corridor.maxCorridor : 0
+  const corridorScale = corridor ? Math.max(1, corridor.maxCorridor) : 1
+
+  const sparse = corridor !== undefined
+  const gMap = sparse ? new Map<number, number>() : null
+  const pMap = sparse ? new Map<number, number>() : null
+  const cSet = sparse ? new Set<number>() : null
+  const gArr = sparse ? null : new Float64Array(n).fill(Infinity)
+  const pArr = sparse ? null : new Int32Array(n).fill(-1)
+  const cArr = sparse ? null : new Uint8Array(n)
+
+  const getG = (i: number) => (gMap ? (gMap.get(i) ?? Infinity) : gArr![i])
+  const setG = (i: number, v: number) => {
+    if (gMap) gMap.set(i, v)
+    else gArr![i] = v
+  }
+  const getP = (i: number) => (pMap ? (pMap.get(i) ?? -1) : pArr![i])
+  const setP = (i: number, v: number) => {
+    if (pMap) pMap.set(i, v)
+    else pArr![i] = v
+  }
+  const isClosed = (i: number) => (cSet ? cSet.has(i) : cArr![i] === 1)
+  const markClosed = (i: number) => {
+    if (cSet) cSet.add(i)
+    else cArr![i] = 1
+  }
+
+  const heap = new MinHeap()
+  setG(startCell, 0)
+  heap.push(startCell, cellDist(w.points, startCell, goalCell) * MIN_SLOPE_FACTOR)
+
+  while (heap.size) {
+    const i = heap.pop()
+    if (isClosed(i)) continue
+    markClosed(i)
+    if (i === goalCell) break
+
+    const gi = getG(i)
+    for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
+      const j = mesh.nIdx[e]
+      if (isClosed(j)) continue
+      let distPenalty = 0
+      if (j !== goalCell) {
+        if (!isLand(w, j)) continue
+        if (blocked?.has(j)) continue
+        if (corridor) {
+          const dSq = distToSegmentSq(w.points[2 * j], w.points[2 * j + 1], corridor.ax, corridor.ay, corridor.bx, corridor.by)
+          if (dSq > maxCorridorSq) continue
+          distPenalty = (Math.sqrt(dSq) / corridorScale) * 0.65 * cellDist(w.points, i, j)
+        }
+      }
+      const ng = gi + stepCost(w, i, j) + distPenalty
+      if (ng < getG(j)) {
+        setG(j, ng)
+        setP(j, i)
+        const h = cellDist(w.points, j, goalCell) * MIN_SLOPE_FACTOR
+        heap.push(j, ng + h)
+      }
+    }
+  }
+
+  if (getP(goalCell) === -1) return null
+  const cells: number[] = []
+  for (let cur = goalCell; cur !== -1; cur = getP(cur)) cells.push(cur)
+  cells.reverse()
+  return cells
+}
+
 /**
  * A* fluvial determinístico sobre a malha de Voronoi.
  * `startCell` precisa ser terra; células intermediárias ficam em terra; `goalCell` pode ser terra ou água costeira.
@@ -148,48 +243,7 @@ export function findRiverCellPath(
   goalCell: number,
   blocked?: ReadonlySet<number>,
 ): number[] | null {
-  const mesh = getMesh(w)
-  const n = mesh.n
-  if (startCell < 0 || startCell >= n || goalCell < 0 || goalCell >= n) return null
-  if (!isLand(w, startCell)) return null
-  if (startCell === goalCell) return [startCell]
-
-  const gScore = new Float64Array(n).fill(Infinity)
-  const prev = new Int32Array(n).fill(-1)
-  const closed = new Uint8Array(n)
-  const heap = new MinHeap()
-
-  gScore[startCell] = 0
-  heap.push(startCell, cellDist(w.points, startCell, goalCell) * MIN_SLOPE_FACTOR)
-
-  while (heap.size) {
-    const i = heap.pop()
-    if (closed[i]) continue
-    closed[i] = 1
-    if (i === goalCell) break
-
-    for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
-      const j = mesh.nIdx[e]
-      if (closed[j]) continue
-      if (j !== goalCell) {
-        if (!isLand(w, j)) continue
-        if (blocked?.has(j)) continue
-      }
-      const ng = gScore[i] + stepCost(w, i, j)
-      if (ng < gScore[j]) {
-        gScore[j] = ng
-        prev[j] = i
-        const h = cellDist(w.points, j, goalCell) * MIN_SLOPE_FACTOR
-        heap.push(j, ng + h)
-      }
-    }
-  }
-
-  if (prev[goalCell] === -1) return null
-  const cells: number[] = []
-  for (let cur = goalCell; cur !== -1; cur = prev[cur]) cells.push(cur)
-  cells.reverse()
-  return cells
+  return runRiverAStar(w, startCell, goalCell, blocked ? { blocked } : undefined)
 }
 
 /** Busca um trecho de rio tentando primeiro evitar `usedCells` (sem auto-laços), com fallback irrestrito. */
@@ -207,6 +261,28 @@ export function findRiverLeg(
     if (leg) return leg
   }
   return findRiverCellPath(w, fromCell, toCell)
+}
+
+/**
+ * A* fluvial restrito a um corredor ao redor do segmento (segAx, segAy)-(segBx, segBy).
+ * Reutiliza o custo assimétrico de elevação de `stepCost` somado a uma penalidade suave pela distância ao segmento,
+ * garantindo traçado fiel aos novos micro-vales sem cortar montanhas ou cruzar baías.
+ */
+export function findCorridorRiverLeg(
+  w: Pick<World, 'points' | 'elevation' | 'seaLevel' | 'biome' | 'width' | 'height'>,
+  fromCell: number,
+  toCell: number,
+  segAx: number,
+  segAy: number,
+  segBx: number,
+  segBy: number,
+  maxCorridor: number,
+  avoid?: ReadonlySet<number>,
+): number[] | null {
+  return runRiverAStar(w, fromCell, toCell, {
+    blocked: avoid,
+    corridor: { ax: segAx, ay: segAy, bx: segBx, by: segBy, maxCorridor },
+  })
 }
 
 /**

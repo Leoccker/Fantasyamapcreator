@@ -21,9 +21,17 @@ import { registerRiverTools } from './tools/rivers'
 import { registerRouteTools } from './tools/routes'
 import { registerSculptTools } from './tools/sculpt'
 import { registerSettingsTools } from './tools/settings'
+import { registerSubmapTool } from './tools/submap'
 
 /** Ferramentas de CPU pesada: no modo hospedado rodam uma por vez na fila global do processo. */
-const HEAVY_TOOLS = new Set(['generate_world', 'import_svg_outline', 'regenerate_kingdoms', 'regenerate_places', 'render_preview'])
+const HEAVY_TOOLS = new Set([
+  'create_submap',
+  'generate_world',
+  'import_svg_outline',
+  'regenerate_kingdoms',
+  'regenerate_places',
+  'render_preview',
+])
 
 export interface RemoteOptions {
   /** Origem pública do editor (ex.: https://fablemap.app). */
@@ -83,6 +91,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
   registerRouteTools(ctx)
   registerRiverTools(ctx)
   registerSettingsTools(ctx)
+  registerSubmapTool(ctx)
   registerRenderTools(ctx)
   registerLiveTools(ctx)
   registerEditorView(ctx)

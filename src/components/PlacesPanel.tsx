@@ -20,6 +20,7 @@ interface Props {
   onDelete(s: Sel): void
   onAddState(): void
   onRerollStateNames(stateId: number): void
+  onCreateKingdomSubmap(stateId: number): void
 }
 
 type PlaceGroupId = 'states' | 'markers' | 'routes' | 'rivers' | 'labels'
@@ -42,7 +43,7 @@ const RIVER_FILTER_OPTIONS: readonly { id: RiverWidth; label: string }[] = [
 const nonEmpty = (f: (v: string) => void) => (v: string) => v.trim() && f(v.trim())
 
 /** "Lugares": kingdoms, markers and labels with search, plus an editor for the selected one. */
-export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onAddState, onRerollStateNames }: Props) {
+export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onAddState, onRerollStateNames, onCreateKingdomSubmap }: Props) {
   const [query, setQuery] = useState('')
   const [closed, setClosed] = useState<Partial<Record<PlaceGroupId, boolean>>>({})
   const [markerFilter, setMarkerFilter] = useState<Record<IconGroupId, boolean>>({
@@ -194,6 +195,7 @@ export function PlacesPanel({ world, selection, onSelect, onPatch, onDelete, onA
           onPatch={onPatch}
           onDelete={deleteAndRefocus}
           onRerollStateNames={onRerollStateNames}
+          onCreateKingdomSubmap={onCreateKingdomSubmap}
         />
       )}
     </div>
@@ -243,12 +245,14 @@ function Editor({
   onPatch,
   onDelete,
   onRerollStateNames,
+  onCreateKingdomSubmap,
 }: {
   world: World
   sel: Sel
   onPatch: Props['onPatch']
   onDelete: Props['onDelete']
   onRerollStateNames: Props['onRerollStateNames']
+  onCreateKingdomSubmap: Props['onCreateKingdomSubmap']
 }) {
   const patch = (p: Patch) => onPatch(sel, p)
 
@@ -256,6 +260,13 @@ function Editor({
     const s = world.states.find((x) => x.id === sel.id)
     if (!s) return null
     const mesh = getMesh(world)
+    let hasTerritory = false
+    for (let i = 0; i < world.stateId.length; i++) {
+      if (world.stateId[i] === s.id) {
+        hasTerritory = true
+        break
+      }
+    }
     const inKingdom = world.markers.filter((m) => world.stateId[mesh.delaunay.find(m.x, m.y)] === s.id)
     const outside = world.markers.filter((m) => world.stateId[mesh.delaunay.find(m.x, m.y)] !== s.id)
     const opt = (m: World['markers'][number]) => (
@@ -299,6 +310,14 @@ function Editor({
           Sortear nomes (cultura)
         </button>
         <p className="hint">Pinte as terras do reino com a ferramenta “Pintar reino”.</p>
+        <button
+          type="button"
+          disabled={!hasTerritory}
+          title={hasTerritory ? 'Abre o recorte deste reino para gerar um submapa regional' : 'Este reino não possui território pintado no mapa'}
+          onClick={() => onCreateKingdomSubmap(s.id)}
+        >
+          Criar submapa
+        </button>
         <button type="button" onClick={() => onDelete(sel)}>
           Excluir reino
         </button>

@@ -21,16 +21,25 @@ const GRID_ALPHA = 0.35
 const MIN_GRID_PX = 5 // cells smaller than this on screen would only draw a gray blur
 const BACKDROP_ALPHA = 0.8 // paper behind the scale bar and compass, so they read over forests and hatching
 
-export function drawAnnotations(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+export function drawMapContent(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
   applyTheme(w.settings.theme)
   if (o.layers.rivers && o.selection?.type === 'river') drawSelectedRiver(ctx, w, o.selection.id)
   drawRoutes(ctx, w, o.layers, o.selection)
   if (o.layers.grid) drawGrid(ctx, w)
   drawPlaces(ctx, w, o)
+}
+
+export function drawMapFurniture(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+  applyTheme(w.settings.theme)
   const unit = Math.min(w.width, w.height) / 1000
   if (o.layers.scale) drawScaleBar(ctx, w, unit, o.textReady)
   if (o.layers.compass) drawCompass(ctx, w, unit, o.textReady, o.layers.scale && w.settings.scaleCorner === w.settings.compassCorner)
   if (o.layers.frame && o.pad > 0) drawFrame(ctx, w, o.pad, o.textReady)
+}
+
+export function drawAnnotations(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
+  drawMapContent(ctx, w, o)
+  drawMapFurniture(ctx, w, o)
 }
 
 // The grid path only changes with its settings and the map size: build it once per combination.

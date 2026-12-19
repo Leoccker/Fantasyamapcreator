@@ -44,7 +44,7 @@ export const DEFAULT_SETTINGS: MapSettings = {
   theme: 'parchment',
 }
 
-export const SETTINGS_LIMITS = { gridKm: [0.1, 10000], kmPerUnit: [0.01, 1000], title: 80 } as const
+export const SETTINGS_LIMITS = { gridKm: [0.1, 10000], kmPerUnit: [0.001, 1000], title: 80 } as const
 
 const round4 = (v: number) => Math.round(v * 1e4) / 1e4 + 0 // + 0 turns -0 into 0
 
