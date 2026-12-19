@@ -20,12 +20,11 @@ import {
   ancestorsOf,
   childrenOf,
   createSubmapTree,
-  findMatchingChild,
-  findMatchingParent,
   getActiveNode,
   hasEditedInSubtree,
   hasEditedInTree,
   removeSubmapNode,
+  resolveRemoteTreeSync,
   selectNode,
   syncActiveNode,
   worldLabel,
@@ -280,31 +279,20 @@ export function App() {
       const apply = () => {
         const prev = worldRef.current
         const merged = reuseUnchangedWorldData(prev, parsed)
-        const tree = submapTreeRef.current
-        const isChildNav = ev.reason === 'redo' || ev.reason === 'browser_enter_child'
-        const matchingChild = isChildNav ? findMatchingChild(tree, merged) : undefined
-        const isSubmapPush =
-          ev.reason === 'create_submap' ||
-          ev.reason === 'browser_submap' ||
-          (ev.reason === 'redo' && !matchingChild && merged.points !== prev.points && !!merged.params.region)
-        const isParentNav = ev.reason === 'undo' || ev.reason === 'browser_return_parent'
-        const matchingParent = isParentNav ? findMatchingParent(tree, merged) : undefined
-        const isFullReplace = REPLACE_REASONS.has(ev.reason) || ev.replaced
+        const syncResult = resolveRemoteTreeSync({
+          tree: submapTreeRef.current,
+          snap: activeSnap(),
+          parsed,
+          mergedWithPrev: merged,
+          reason: ev.reason,
+          replaced: ev.replaced,
+          isReplaceReason: REPLACE_REASONS.has(ev.reason),
+          inferCrop: inferCropFromRegion,
+          reuseWorld: reuseUnchangedWorldData,
+        })
 
-        if (matchingChild) {
-          activateTree(selectNode(tree, matchingChild.id, activeSnap()))
-        } else if (isSubmapPush) {
-          activateTree(
-            addChildSubmap(tree, activeSnap(), {
-              world: merged,
-              crop: inferCropFromRegion(prev, merged),
-              label: worldLabel(merged),
-            }),
-          )
-        } else if (matchingParent) {
-          activateTree(selectNode(tree, matchingParent.id, activeSnap()))
-        } else if (ev.reason === 'browser_return_parent' || ev.reason === 'browser_enter_child' || (!isParentNav && isFullReplace)) {
-          activateTree(createSubmapTree(merged, false, createHistory<World>()))
+        if (syncResult.kind === 'tree') {
+          activateTree(syncResult.tree)
         } else {
           if (prev.width !== merged.width || prev.height !== merged.height) {
             setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, merged) }))
@@ -319,7 +307,7 @@ export function App() {
             setSelection((sel) => (itemExists(merged, sel) ? sel : null))
           }
         }
-        liveSyncRef.current?.markApplied(ev.rev, merged)
+        liveSyncRef.current?.markApplied(ev.rev, syncResult.appliedWorld)
         const highlights = ev.highlights ?? []
         say(describeLiveReason(ev.reason, highlights.at(-1)))
         if (highlights.length) {

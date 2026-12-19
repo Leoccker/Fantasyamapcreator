@@ -74,6 +74,9 @@ export function cropScreenMetrics(
   cssH: number,
   crop: CropRect,
 ): CropScreenMetrics {
+  if (cssW <= 0 || cssH <= 0 || W <= 0 || H <= 0 || crop.maxX <= crop.minX || crop.maxY <= crop.minY) {
+    return { coverage: 0, screenW: 0, screenH: 0, centerInside: false, intersects: false }
+  }
   const { s, ox, oy } = transform(v, W, H, pad, cssW, cssH, 1)
   const x0 = ox + crop.minX * s
   const y0 = oy + crop.minY * s
@@ -81,7 +84,7 @@ export function cropScreenMetrics(
   const y1 = oy + crop.maxY * s
   const screenW = Math.max(0, x1 - x0)
   const screenH = Math.max(0, y1 - y0)
-  const coverage = cssW > 0 && cssH > 0 ? Math.max(screenW / cssW, screenH / cssH) : 0
+  const coverage = Math.max(screenW / cssW, screenH / cssH)
   const cx = cssW / 2
   const cy = cssH / 2
   return {
@@ -104,10 +107,14 @@ export function parentViewToChildView(
   cssW: number,
   cssH: number,
 ): View {
-  const tP = transform(vParent, parent.width, parent.height, padParent, cssW, cssH, 1)
   const cropW = crop.maxX - crop.minX
   const cropH = crop.maxY - crop.minY
+  if (cssW <= 0 || cssH <= 0 || cropW <= 0 || cropH <= 0 || parent.width <= 0 || parent.height <= 0 || child.width <= 0 || child.height <= 0) {
+    return HOME
+  }
+  const tP = transform(vParent, parent.width, parent.height, padParent, cssW, cssH, 1)
   const fitC = Math.min(cssW / (child.width + 2 * padChild), cssH / (child.height + 2 * padChild))
+  if (tP.s <= 0 || fitC <= 0) return HOME
   const scaleRatio = (child.width / cropW + child.height / cropH) / 2
   const targetS = tP.s / scaleRatio
   const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, targetS / fitC))
@@ -132,10 +139,14 @@ export function childViewToParentView(
   cssW: number,
   cssH: number,
 ): View {
-  const tC = transform(vChild, child.width, child.height, padChild, cssW, cssH, 1)
   const cropW = crop.maxX - crop.minX
   const cropH = crop.maxY - crop.minY
+  if (cssW <= 0 || cssH <= 0 || cropW <= 0 || cropH <= 0 || parent.width <= 0 || parent.height <= 0 || child.width <= 0 || child.height <= 0) {
+    return HOME
+  }
+  const tC = transform(vChild, child.width, child.height, padChild, cssW, cssH, 1)
   const fitP = Math.min(cssW / (parent.width + 2 * padParent), cssH / (parent.height + 2 * padParent))
+  if (tC.s <= 0 || fitP <= 0) return HOME
   const scaleRatio = (child.width / cropW + child.height / cropH) / 2
   const targetS = tC.s * scaleRatio
   const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, targetS / fitP))
@@ -147,4 +158,75 @@ export function childViewToParentView(
   const baseOxP = (cssW - parent.width * fitP) / 2
   const baseOyP = (cssH - parent.height * fitP) / 2
   return { zoom, x: cssW / 2 - baseOxP - sP * wxP, y: cssH / 2 - baseOyP - sP * wyP }
+}
+
+export const SEMANTIC_ZOOM_ENTER_COVERAGE = 0.55
+export const SEMANTIC_ZOOM_MAX_ZOOM_COVERAGE = 0.18
+export const SEMANTIC_ZOOM_EXIT_ZOOM = 0.54
+
+export interface SemanticZoomTarget {
+  id: string
+  crop: CropRect
+  world: { width: number; height: number }
+}
+
+export type SemanticZoomDecision =
+  | { kind: 'enter'; id: string; nextView: View }
+  | { kind: 'exit'; nextView: View }
+  | null
+
+/** Decide se um passo de zoom deve entrar em um submapa filho ou voltar ao mapa pai com transição de câmera contínua. */
+export function decideSemanticZoom(opts: {
+  factor: number
+  view: View
+  world: { width: number; height: number }
+  pad: number
+  frameOn: boolean
+  cssW: number
+  cssH: number
+  px: number
+  py: number
+  submaps?: readonly SemanticZoomTarget[]
+  parent?: { world: { width: number; height: number }; crop: CropRect } | null
+}): SemanticZoomDecision {
+  const { factor, view, world, pad, frameOn, cssW, cssH, px, py, submaps, parent } = opts
+  if (cssW <= 0 || cssH <= 0) return null
+
+  if (factor > 1 && submaps?.length) {
+    const [cursorWx, cursorWy] = screenToWorld(view, world.width, world.height, pad, cssW, cssH, px, py)
+    const atMaxZoom = view.zoom >= ZOOM_MAX - 0.01
+    let best: SemanticZoomTarget | null = null
+    let bestArea = Infinity
+    for (const inset of submaps) {
+      const metrics = cropScreenMetrics(view, world.width, world.height, pad, cssW, cssH, inset.crop)
+      const cursorInside =
+        cursorWx >= inset.crop.minX &&
+        cursorWx <= inset.crop.maxX &&
+        cursorWy >= inset.crop.minY &&
+        cursorWy <= inset.crop.maxY
+      const readyToEnter =
+        metrics.coverage >= SEMANTIC_ZOOM_ENTER_COVERAGE ||
+        (atMaxZoom && metrics.coverage >= SEMANTIC_ZOOM_MAX_ZOOM_COVERAGE)
+      if (readyToEnter && (metrics.centerInside || cursorInside)) {
+        const area = (inset.crop.maxX - inset.crop.minX) * (inset.crop.maxY - inset.crop.minY)
+        if (area < bestArea) {
+          bestArea = area
+          best = inset
+        }
+      }
+    }
+    if (best) {
+      return {
+        kind: 'enter',
+        id: best.id,
+        nextView: parentViewToChildView(view, world, pad, best.world, framePad(best.world, frameOn), best.crop, cssW, cssH),
+      }
+    }
+  } else if (factor < 1 && parent && view.zoom <= SEMANTIC_ZOOM_EXIT_ZOOM) {
+    return {
+      kind: 'exit',
+      nextView: childViewToParentView(view, world, pad, parent.world, framePad(parent.world, frameOn), parent.crop, cssW, cssH),
+    }
+  }
+  return null
 }

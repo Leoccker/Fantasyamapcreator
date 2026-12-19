@@ -523,4 +523,64 @@ describe('submap — hidrologia de borda e pincéis', () => {
       expect(leg![leg!.length - 1]).toBe(landB)
     }
   })
+
+  it('não duplica waypoints de rio manual quando o rio sai e reentra no recorte em múltiplos trechos', () => {
+    const landParent = makeParent({ waterPct: 5, continents: 1, seed: 'split-river-wp' })
+    const mesh = getMesh(landParent)
+    // Monta um rio manual em forma de U que entra no recorte [300..700, 200..460], sai pelo topo (y < 200) e reentra pela direita
+    const pts: [number, number][] = [
+      [340, 380],
+      [360, 260],
+      [390, 140],
+      [500, 120],
+      [610, 140],
+      [640, 260],
+      [660, 380],
+    ]
+    const cells: number[] = []
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = mesh.delaunay.find(pts[i][0], pts[i][1])
+      const b = mesh.delaunay.find(pts[i + 1][0], pts[i + 1][1])
+      const leg = findCorridorRiverLeg(landParent, a, b, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], 120)
+      if (!leg) continue
+      for (const c of leg) {
+        if (cells[cells.length - 1] !== c) cells.push(c)
+      }
+    }
+    const flow = cells.map((_, i) => 10 + i * 2)
+    const wpLeft = [340, 380, 360, 260]
+    const wpRight = [640, 260, 660, 380]
+    const parentWithSplitRiver: World = {
+      ...landParent,
+      rivers: [
+        {
+          id: 77,
+          name: 'Rio em U',
+          cells,
+          flow,
+          waypoints: [...wpLeft, 500, 120, ...wpRight],
+        },
+      ],
+    }
+
+    const crop = { minX: 300, minY: 200, maxX: 700, maxY: 460 }
+    const sub = createSubmap(parentWithSplitRiver, { crop, size: 'small', detail: 0 })
+    const splitRivers = sub.rivers.filter((r) => r.name === 'Rio em U')
+    expect(splitRivers.length).toBeGreaterThanOrEqual(2)
+
+    // Cada waypoint dentro do recorte deve aparecer no máximo em 1 trecho (nunca duplicado em todos os trechos)
+    const withWp = splitRivers.filter((r) => r.waypoints && r.waypoints.length >= 4)
+    expect(withWp.length).toBeGreaterThanOrEqual(2)
+    const serializedWps = withWp.map((r) => r.waypoints!.join(','))
+    expect(new Set(serializedWps).size).toBe(serializedWps.length)
+    // Verifica que os trechos têm waypoints em lados distintos (esquerda vs direita)
+    const avgX = withWp.map((r) => {
+      let sx = 0
+      for (let i = 0; i < r.waypoints!.length; i += 2) sx += r.waypoints![i]
+      return sx / (r.waypoints!.length / 2)
+    })
+    expect(Math.min(...avgX)).toBeLessThan(sub.width * 0.4)
+    expect(Math.max(...avgX)).toBeGreaterThan(sub.width * 0.6)
+    expect(parseWorld(serializeWorld(sub))).toEqual(sub)
+  })
 })

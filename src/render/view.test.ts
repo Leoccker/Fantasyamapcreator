@@ -3,10 +3,12 @@ import {
   centerOn,
   childViewToParentView,
   cropScreenMetrics,
+  decideSemanticZoom,
   framePad,
   HOME,
   parentViewToChildView,
   screenToWorld,
+  SEMANTIC_ZOOM_EXIT_ZOOM,
   transform,
   zoomAt,
   ZOOM_MAX,
@@ -113,5 +115,133 @@ describe('matemática de câmera entre mapa pai e submapa filho', () => {
     const tP = transform(back, parent.width, parent.height, padParent, cw, ch, 1)
     expect(Math.abs(tP.ox + tP.s * wxP - cw / 2)).toBeLessThan(1e-6)
     expect(Math.abs(tP.oy + tP.s * wyP - ch / 2)).toBeLessThan(1e-6)
+  })
+
+  it('evita NaN quando canvas ou crop têm dimensão zero', () => {
+    expect(cropScreenMetrics(HOME, parent.width, parent.height, padParent, 0, ch, crop)).toEqual({
+      coverage: 0,
+      screenW: 0,
+      screenH: 0,
+      centerInside: false,
+      intersects: false,
+    })
+    const cView = parentViewToChildView(HOME, parent, padParent, child, padChild, crop, 0, 0)
+    expect(cView).toEqual(HOME)
+    expect(Number.isFinite(cView.zoom) && Number.isFinite(cView.x) && Number.isFinite(cView.y)).toBe(true)
+
+    const pView = childViewToParentView(HOME, child, padChild, parent, padParent, crop, 0, ch)
+    expect(pView).toEqual(HOME)
+    expect(Number.isFinite(pView.zoom) && Number.isFinite(pView.x) && Number.isFinite(pView.y)).toBe(true)
+
+    expect(
+      decideSemanticZoom({
+        factor: 1.2,
+        view: HOME,
+        world: parent,
+        pad: padParent,
+        frameOn: true,
+        cssW: 0,
+        cssH: 0,
+        px: 0,
+        py: 0,
+        submaps: [{ id: 'a', crop, world: child }],
+      }),
+    ).toBeNull()
+  })
+
+  it('decideSemanticZoom respeita limiares de histerese, ZOOM_MAX em ilhas pequenas e menor área em sobreposição', () => {
+    const bigCrop = { minX: 400, minY: 200, maxX: 900, maxY: 550 }
+    const smallCrop = { minX: 520, minY: 280, maxX: 760, maxY: 450 }
+    const tinyCrop = { minX: 700, minY: 400, maxX: 780, maxY: 450 } // 5% da largura do pai
+
+    // Zoom baixo (coverage < 0.55): não entra
+    const lowView = centerOn(HOME, parent.width, parent.height, padParent, cw, ch, 640, 365, 1)
+    expect(
+      decideSemanticZoom({
+        factor: 1.2,
+        view: lowView,
+        world: parent,
+        pad: padParent,
+        frameOn: true,
+        cssW: cw,
+        cssH: ch,
+        px: cw / 2,
+        py: ch / 2,
+        submaps: [{ id: 'small', crop: smallCrop, world: child }],
+      }),
+    ).toBeNull()
+
+    // Com coverage >= 0.55 e sobreposição entre bigCrop e smallCrop: escolhe o menor (small)
+    const highView = centerOn(HOME, parent.width, parent.height, padParent, cw, ch, 640, 365, 4)
+    const enterOverlap = decideSemanticZoom({
+      factor: 1.2,
+      view: highView,
+      world: parent,
+      pad: padParent,
+      frameOn: true,
+      cssW: cw,
+      cssH: ch,
+      px: cw / 2,
+      py: ch / 2,
+      submaps: [
+        { id: 'big', crop: bigCrop, world: child },
+        { id: 'small', crop: smallCrop, world: child },
+      ],
+    })
+    expect(enterOverlap?.kind).toBe('enter')
+    if (enterOverlap?.kind === 'enter') {
+      expect(enterOverlap.id).toBe('small')
+      expect(Number.isFinite(enterOverlap.nextView.zoom)).toBe(true)
+    }
+
+    // Ilha minúscula atingindo ZOOM_MAX (coverage ~ 0.35 < 0.55 mas >= 0.18): entra ao tentar dar zoom in
+    const maxZoomView = centerOn(HOME, parent.width, parent.height, padParent, cw, ch, 740, 425, ZOOM_MAX)
+    const enterTiny = decideSemanticZoom({
+      factor: 1.2,
+      view: maxZoomView,
+      world: parent,
+      pad: padParent,
+      frameOn: true,
+      cssW: cw,
+      cssH: ch,
+      px: cw / 2,
+      py: ch / 2,
+      submaps: [{ id: 'tiny', crop: tinyCrop, world: child }],
+    })
+    expect(enterTiny?.kind).toBe('enter')
+    if (enterTiny?.kind === 'enter') expect(enterTiny.id).toBe('tiny')
+
+    // Saída no zoom out: acima de SEMANTIC_ZOOM_EXIT_ZOOM não sai; abaixo/igual sai para o pai
+    expect(
+      decideSemanticZoom({
+        factor: 0.8,
+        view: { x: 0, y: 0, zoom: 0.7 },
+        world: child,
+        pad: padChild,
+        frameOn: true,
+        cssW: cw,
+        cssH: ch,
+        px: cw / 2,
+        py: ch / 2,
+        parent: { world: parent, crop },
+      }),
+    ).toBeNull()
+
+    const exitRes = decideSemanticZoom({
+      factor: 0.8,
+      view: { x: 0, y: 0, zoom: SEMANTIC_ZOOM_EXIT_ZOOM },
+      world: child,
+      pad: padChild,
+      frameOn: true,
+      cssW: cw,
+      cssH: ch,
+      px: cw / 2,
+      py: ch / 2,
+      parent: { world: parent, crop },
+    })
+    expect(exitRes?.kind).toBe('exit')
+    if (exitRes?.kind === 'exit') {
+      expect(Number.isFinite(exitRes.nextView.zoom)).toBe(true)
+    }
   })
 })

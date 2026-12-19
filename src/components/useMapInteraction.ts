@@ -12,7 +12,7 @@ import type { Renderer, SubmapInset } from '../render/renderer'
 import { createRiverOverlay } from '../render/riverOverlay'
 import { createRouteOverlay } from '../render/routeOverlay'
 import { createSubmapOverlay } from '../render/submapOverlay'
-import { centerOn, childViewToParentView, cropScreenMetrics, framePad, HOME, parentViewToChildView, screenToWorld, transform, ZOOM_MAX, zoomAt, type View } from '../render/view'
+import { centerOn, decideSemanticZoom, HOME, screenToWorld, transform, zoomAt, type View } from '../render/view'
 import { placeItem } from './gestures/place'
 import { createRiverDraft, type RiverDraft } from './gestures/river'
 import { createRouteDraft, type RouteDraft } from './gestures/route'
@@ -141,56 +141,28 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     (factor: number, px: number, py: number) => {
       const { world, pad, layers, tool, submapInsets, parentContext, onZoomEnterSubmap, onZoomExitSubmap } = live.current
       const r = canvasRef.current!.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
       view.current = zoomAt(view.current, world.width, world.height, pad, r.width, r.height, px, py, factor)
       if ((tool === 'navigate' || tool === 'select') && !interactingRef.current && transitionLockPoints.current !== world.points) {
-        if (factor > 1 && submapInsets?.length && onZoomEnterSubmap) {
-          const [cursorWx, cursorWy] = screenToWorld(view.current, world.width, world.height, pad, r.width, r.height, px, py)
-          const atMaxZoom = view.current.zoom >= ZOOM_MAX - 0.01
-          let best: SubmapInset | null = null
-          let bestArea = Infinity
-          for (const inset of submapInsets) {
-            const metrics = cropScreenMetrics(view.current, world.width, world.height, pad, r.width, r.height, inset.crop)
-            const cursorInside =
-              cursorWx >= inset.crop.minX &&
-              cursorWx <= inset.crop.maxX &&
-              cursorWy >= inset.crop.minY &&
-              cursorWy <= inset.crop.maxY
-            const readyToEnter = metrics.coverage >= 0.55 || (atMaxZoom && metrics.coverage >= 0.18)
-            if (readyToEnter && (metrics.centerInside || cursorInside)) {
-              const area = (inset.crop.maxX - inset.crop.minX) * (inset.crop.maxY - inset.crop.minY)
-              if (area < bestArea) {
-                bestArea = area
-                best = inset
-              }
-            }
-          }
-          if (best) {
-            transitionLockPoints.current = world.points
-            const nextView = parentViewToChildView(
-              view.current,
-              world,
-              pad,
-              best.world,
-              framePad(best.world, layers.frame),
-              best.crop,
-              r.width,
-              r.height,
-            )
-            onZoomEnterSubmap(best.id, nextView)
-          }
-        } else if (factor < 1 && parentContext && onZoomExitSubmap && view.current.zoom <= 0.54) {
+        const decision = decideSemanticZoom({
+          factor,
+          view: view.current,
+          world,
+          pad,
+          frameOn: layers.frame,
+          cssW: r.width,
+          cssH: r.height,
+          px,
+          py,
+          submaps: onZoomEnterSubmap ? submapInsets : undefined,
+          parent: onZoomExitSubmap ? parentContext : null,
+        })
+        if (decision?.kind === 'enter') {
           transitionLockPoints.current = world.points
-          const nextView = childViewToParentView(
-            view.current,
-            world,
-            pad,
-            parentContext.world,
-            framePad(parentContext.world, layers.frame),
-            parentContext.crop,
-            r.width,
-            r.height,
-          )
-          onZoomExitSubmap(nextView)
+          onZoomEnterSubmap?.(decision.id, decision.nextView)
+        } else if (decision?.kind === 'exit') {
+          transitionLockPoints.current = world.points
+          onZoomExitSubmap?.(decision.nextView)
         }
       }
     },

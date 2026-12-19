@@ -250,3 +250,101 @@ export function findMatchingChild(tree: SubmapTree, world: World, parentId?: str
 export function findMatchingParent(tree: SubmapTree, world: World, nodeId?: string): MapTreeNode | undefined {
   return ancestorsOf(tree, nodeId).find((anc) => matchesWorldIdentity(anc.world, world))
 }
+
+/**
+ * Seleciona `targetId` (salvando `snap` no nó ativo anterior) e atualiza o `world`/`label` do nó destino
+ * para `nextWorld` — usado na sincronização remota para não descartar edições recebidas de outro cliente/MCP.
+ */
+export function selectNodeWithWorld(
+  tree: SubmapTree,
+  targetId: string,
+  snap: ActiveNodeSnapshot,
+  nextWorld: World,
+): SubmapTree {
+  const selected = selectNode(tree, targetId, snap)
+  const target = selected.nodes[targetId]
+  if (!target) return selected
+  return syncActiveNode(selected, {
+    world: nextWorld,
+    edited: target.edited,
+    history: target.history,
+  })
+}
+
+export interface RemoteTreeSyncResult {
+  kind: 'tree' | 'in-place'
+  tree: SubmapTree
+  /** Snapshot efetivo aplicado (usado para `liveSync.markApplied`). */
+  appliedWorld: World
+}
+
+/**
+ * Resolve como um evento remoto (`applyRemoteWorld`) deve atualizar a árvore de submapas:
+ * - em navegações que casam com filho/ancestral existente, sincroniza `world` do nó destino com `parsed` via `reuseWorld`;
+ * - em `create_submap`/`browser_submap`/`redo` de novo submapa, adiciona filho preservando irmãos;
+ * - em substituições totais, recria a árvore na raiz;
+ * - nos demais casos (edição no mesmo mapa), devolve `kind: 'in-place'`.
+ */
+export function resolveRemoteTreeSync(opts: {
+  tree: SubmapTree
+  snap: ActiveNodeSnapshot
+  parsed: World
+  mergedWithPrev: World
+  reason: string
+  replaced: boolean
+  isReplaceReason: boolean
+  inferCrop?: (parent: World, child: World) => CropRect | undefined
+  reuseWorld: (prev: World, next: World) => World
+}): RemoteTreeSyncResult {
+  const { tree, snap, parsed, mergedWithPrev, reason, replaced, isReplaceReason, inferCrop, reuseWorld } = opts
+  const prev = snap.world
+  const isChildNav = reason === 'redo' || reason === 'browser_enter_child'
+  const matchingChild = isChildNav ? findMatchingChild(tree, mergedWithPrev) : undefined
+  const isSubmapPush =
+    reason === 'create_submap' ||
+    reason === 'browser_submap' ||
+    (reason === 'redo' && !matchingChild && mergedWithPrev.points !== prev.points && !!mergedWithPrev.params.region)
+  const isParentNav = reason === 'undo' || reason === 'browser_return_parent'
+  const matchingParent = isParentNav ? findMatchingParent(tree, mergedWithPrev) : undefined
+  const isFullReplace = isReplaceReason || replaced
+
+  if (matchingChild) {
+    const synced = reuseWorld(matchingChild.world, parsed)
+    return {
+      kind: 'tree',
+      tree: selectNodeWithWorld(tree, matchingChild.id, snap, synced),
+      appliedWorld: synced,
+    }
+  }
+  if (isSubmapPush) {
+    return {
+      kind: 'tree',
+      tree: addChildSubmap(tree, snap, {
+        world: mergedWithPrev,
+        crop: inferCrop?.(prev, mergedWithPrev),
+        label: worldLabel(mergedWithPrev),
+      }),
+      appliedWorld: mergedWithPrev,
+    }
+  }
+  if (matchingParent) {
+    const synced = reuseWorld(matchingParent.world, parsed)
+    return {
+      kind: 'tree',
+      tree: selectNodeWithWorld(tree, matchingParent.id, snap, synced),
+      appliedWorld: synced,
+    }
+  }
+  if (reason === 'browser_return_parent' || reason === 'browser_enter_child' || (!isParentNav && isFullReplace)) {
+    return {
+      kind: 'tree',
+      tree: createSubmapTree(mergedWithPrev, false, createHistory<World>()),
+      appliedWorld: mergedWithPrev,
+    }
+  }
+  return {
+    kind: 'in-place',
+    tree,
+    appliedWorld: mergedWithPrev,
+  }
+}

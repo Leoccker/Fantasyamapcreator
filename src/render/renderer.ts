@@ -106,7 +106,8 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
   let patch: HTMLCanvasElement | null = null
   let submaps: readonly SubmapInset[] = []
   let submapsLod = false
-  const insetCache = new Map<string, { world: World; layersKey: string; textReady: boolean; scale: number; canvas: HTMLCanvasElement }>()
+  let iconVersion = 0
+  const insetCache = new Map<string, { world: World; layersKey: string; textReady: boolean; iconVersion: number; scale: number; canvas: HTMLCanvasElement }>()
 
   const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
   // Maps bigger than Grande are cached at 1x (an Enorme one at 2x would take ~100 MB); zoomed views get the sharp detail render.
@@ -177,13 +178,14 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
             entry.world !== inset.world ||
             entry.layersKey !== layersKey ||
             entry.textReady !== textReady ||
+            entry.iconVersion !== iconVersion ||
             entry.scale !== insetScale
           ) {
             const c = renderTo(inset.world, insetScale, childLayers, entry?.canvas, 0)
             const ic = c.getContext('2d')!
             ic.setTransform(insetScale, 0, 0, insetScale, 0, 0)
             drawMapContent(ic, inset.world, { layers: childLayers, textReady, selection: null, drag: null, pad: 0 })
-            entry = { world: inset.world, layersKey, textReady, scale: insetScale, canvas: c }
+            entry = { world: inset.world, layersKey, textReady, iconVersion, scale: insetScale, canvas: c }
             insetCache.set(inset.id, entry)
           }
           ctx.save()
@@ -280,7 +282,10 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
     textReady = true
     schedule()
   })
-  const offIconLoad = onIconLoad(schedule) // uploaded icons decode after the first paint
+  const offIconLoad = onIconLoad(() => {
+    iconVersion++
+    schedule()
+  }) // uploaded icons decode after the first paint; bump version so LOD inset caches redraw too
 
   const invalidate = () => {
     dirty = true

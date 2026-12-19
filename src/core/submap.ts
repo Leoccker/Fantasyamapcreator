@@ -754,22 +754,20 @@ function transferRivers(
     }
     const clipped = clipPolylineToRect(poly, crop.minX, crop.minY, crop.maxX, crop.maxY, flowValues)
 
-    let waypoints: number[] | undefined
+    const rawWaypoints: { x: number; y: number }[] = []
     if (r.waypoints && r.waypoints.length >= 4) {
-      const wp: number[] = []
       for (let k = 0; k + 1 < r.waypoints.length; k += 2) {
         const wx = r.waypoints[k]
         const wy = r.waypoints[k + 1]
         if (wx >= crop.minX && wx <= crop.maxX && wy >= crop.minY && wy <= crop.maxY) {
-          wp.push(toChildX(wx), toChildY(wy))
+          rawWaypoints.push({ x: toChildX(wx), y: toChildY(wy) })
         }
       }
-      waypoints = normalizeFlatPoints(wp, layout.width, layout.height, TEXT_LIMITS.riverWaypoints) ?? undefined
     }
 
-    let emittedForRiver = 0
+    const emittedForRiver: { id: number; cells: number[]; flow: number[] }[] = []
     for (const seg of clipped) {
-      if (rivers.length >= TEXT_LIMITS.rivers) break
+      if (rivers.length + emittedForRiver.length >= TEXT_LIMITS.rivers) break
       const mPts = Math.floor(seg.points.length / 2)
       if (mPts < 2 || !seg.values) continue
 
@@ -782,7 +780,7 @@ function transferRivers(
       }
 
       let runIdx = 0
-      while (runIdx < anchors.length && rivers.length < TEXT_LIMITS.rivers) {
+      while (runIdx < anchors.length && rivers.length + emittedForRiver.length < TEXT_LIMITS.rivers) {
         while (runIdx < anchors.length && !isLand(riverView, anchors[runIdx].cell)) runIdx++
         if (runIdx >= anchors.length) break
 
@@ -830,16 +828,8 @@ function transferRivers(
           if (!isLand(riverView, trimmedCells[trimmedCells.length - 1])) {
             flow[flow.length - 1] = flow[flow.length - 2]
           }
-          const id = allocRiverId(emittedForRiver === 0 ? r.id : undefined)
-          emittedForRiver++
-          rivers.push({
-            id,
-            cells: trimmedCells,
-            flow,
-            ...(r.name === undefined ? {} : { name: r.name }),
-            ...(waypoints === undefined ? {} : { waypoints }),
-            ...(r.auto ? { auto: true } : {}),
-          })
+          const id = allocRiverId(emittedForRiver.length === 0 ? r.id : undefined)
+          emittedForRiver.push({ id, cells: trimmedCells, flow })
           for (let j = 0; j < trimmedCells.length; j++) {
             const c = trimmedCells[j]
             inheritedRiverCells.add(c)
@@ -851,6 +841,46 @@ function transferRivers(
         if (reachedMouth) break
         runIdx = k
       }
+    }
+
+    // Atribui cada waypoint do rio manual apenas ao trecho reconstruído mais próximo (evita duplicação em rios divididos).
+    const wpPerSegment: number[][] = emittedForRiver.map(() => [])
+    if (rawWaypoints.length >= 2 && emittedForRiver.length > 0) {
+      const maxWpDistSq = (childSpacing * 6) ** 2
+      for (const wp of rawWaypoints) {
+        let bestSeg = -1
+        let bestD2 = maxWpDistSq
+        for (let sIdx = 0; sIdx < emittedForRiver.length; sIdx++) {
+          const segCells = emittedForRiver[sIdx].cells
+          for (let j = 0; j < segCells.length; j++) {
+            const c = segCells[j]
+            const dx = childPoints[2 * c] - wp.x
+            const dy = childPoints[2 * c + 1] - wp.y
+            const d2 = dx * dx + dy * dy
+            if (d2 <= bestD2) {
+              bestD2 = d2
+              bestSeg = sIdx
+            }
+          }
+        }
+        if (bestSeg >= 0) wpPerSegment[bestSeg].push(wp.x, wp.y)
+      }
+    }
+
+    for (let sIdx = 0; sIdx < emittedForRiver.length; sIdx++) {
+      const em = emittedForRiver[sIdx]
+      const segWaypoints =
+        wpPerSegment[sIdx].length >= 4
+          ? (normalizeFlatPoints(wpPerSegment[sIdx], layout.width, layout.height, TEXT_LIMITS.riverWaypoints) ?? undefined)
+          : undefined
+      rivers.push({
+        id: em.id,
+        cells: em.cells,
+        flow: em.flow,
+        ...(r.name === undefined ? {} : { name: r.name }),
+        ...(segWaypoints === undefined ? {} : { waypoints: segWaypoints }),
+        ...(r.auto ? { auto: true } : {}),
+      })
     }
   }
 
