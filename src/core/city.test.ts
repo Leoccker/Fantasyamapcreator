@@ -267,4 +267,54 @@ describe('motor de mapas de cidades e prédios icônicos', () => {
     expect(afterRemoveCity.cities).toBeUndefined()
     expect(afterRemoveCity.markers.some((m) => m.id === marker.id)).toBe(true)
   })
+
+  it('impede coordenadas x/y parciais em icônicos e apara rio costeiro fluindo do mar para a terra', () => {
+    const w = smallWorld()
+    const [w2, sel] = addMarker(w, 'port', 260, 190)
+    const marker = w2.markers.find((m) => m.id === sel.id)!
+
+    // Coordenada parcial em buildCityRecordFromContext / addCityIconic / patchCityIconic nunca corrompe save/load
+    let city = createCityForMarker(w2, marker, {
+      hasCoast: true,
+      coastAngle: Math.PI / 2,
+      hasRiver: true,
+      // Flui do sul (mar) para o norte (terra): início do rio fica em água costeira e deve ser aparado!
+      riverAngle: -Math.PI / 2,
+      iconics: [{ kind: 'academy', x: 450 }],
+    })
+    expect(city.iconics[0].x).toBeUndefined()
+    expect(city.iconics[0].y).toBeUndefined()
+
+    const [withPartialAdd, added] = addCityIconic(city, 'cathedral', { y: 500 })!
+    expect(added.x).toBeUndefined()
+    expect(added.y).toBeUndefined()
+
+    city = patchCityIconic(withPartialAdd, added.id, { x: 480 })
+    expect(city.iconics.find((i) => i.id === added.id)!.x).toBeUndefined()
+    expect(city.iconics.find((i) => i.id === added.id)!.y).toBeUndefined()
+
+    // Save/load funciona sem erro de validação
+    expect(() => parseWorld(serializeWorld(upsertCity(w2, city)))).not.toThrow()
+
+    // O rio fluindo do mar para a terra não deve começar fundo em mar aberto (y muito abaixo da costa)
+    const layout = generateCityLayout(city)
+    if (layout.riverCenterline && layout.coastPoly) {
+      let wetVertices = 0
+      for (let i = 0; i < layout.riverCenterline.length; i += 2) {
+        if (pointInPolygon(layout.riverCenterline[i], layout.riverCenterline[i + 1], layout.coastPoly)) wetVertices++
+      }
+      // No máximo 1-2 amostras na transição da foz com a baía
+      expect(wetVertices).toBeLessThanOrEqual(2)
+    }
+
+    // Relocação de POI automático evita cair na água costeira
+    const shoreIconic = addCityIconic(city, 'citadel', { x: 500, y: 615 })![0]
+    const [withShoreAuto, shorePoi] = addCityPoi(shoreIconic, 'tavern', 500, 625, { auto: true })!
+    const relocated = relocateOverlappingAutoPois(withShoreAuto)
+    const afterPoi = relocated.pois.find((p) => p.id === shorePoi.id)!
+    const relLayout = generateCityLayout(relocated)
+    if (relLayout.coastPoly) {
+      expect(pointInPolygon(afterPoi.x, afterPoi.y, relLayout.coastPoly)).toBe(false)
+    }
+  })
 })

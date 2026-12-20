@@ -136,5 +136,83 @@ describe('MCP tools de mapas de cidades', () => {
       city: { districts: { id: string; name: string }[] }
     }
     expect(afterUndo.city.districts.find((d) => d.id === firstWardId)?.name).not.toBe('Bairro dos Sábios')
-  })
+
+    // 6. Cobre patch_city, update_iconic, remove_iconic, update_poi, remove_poi, PNG/JSON outputPath e erros
+    const patched = parseTextContent(
+      await client.callTool({
+        name: 'edit_city',
+        arguments: { markerId: marker.id, action: 'patch_city', name: 'Nova Arcádia', density: 1.2 },
+      }),
+    ) as { ok: boolean; city: { name: string; density: number } }
+    expect(patched.city.name).toBe('Nova Arcádia')
+    expect(patched.city.density).toBe(1.2)
+
+    const arenaId = addIc.city.iconics.find((i) => i.name === 'Arena de Bronze')!.id
+    const updIc = parseTextContent(
+      await client.callTool({
+        name: 'edit_city',
+        arguments: { markerId: marker.id, action: 'update_iconic', id: arenaId, iconicKind: 'citadel', rotation: 30, x: 460, y: 470 },
+      }),
+    ) as { ok: boolean; city: { iconics: { id: number; kind: string }[] } }
+    expect(updIc.city.iconics.find((i) => i.id === arenaId)?.kind).toBe('citadel')
+
+    const grifoId = addPoi.city.pois.find((p) => p.name === 'O Grifo Dourado')!.id
+    const updPoi = parseTextContent(
+      await client.callTool({
+        name: 'edit_city',
+        arguments: { markerId: marker.id, action: 'update_poi', id: grifoId, name: 'O Grifo Prateado', notes: 'Reformada' },
+      }),
+    ) as { ok: boolean; city: { pois: { id: number; name: string; notes: string }[] } }
+    expect(updPoi.city.pois.find((p) => p.id === grifoId)?.name).toBe('O Grifo Prateado')
+
+    // Erros: IDs inexistentes e coordenadas parciais devem retornar isError: true
+    const badUpdateIc = await client.callTool({
+      name: 'edit_city',
+      arguments: { markerId: marker.id, action: 'update_iconic', id: 99999, name: 'Fantasma' },
+    })
+    expect(badUpdateIc.isError).toBe(true)
+
+    const badRemovePoi = await client.callTool({
+      name: 'edit_city',
+      arguments: { markerId: marker.id, action: 'remove_poi', id: 99999 },
+    })
+    expect(badRemovePoi.isError).toBe(true)
+
+    const badPartialAdd = await client.callTool({
+      name: 'edit_city',
+      arguments: { markerId: marker.id, action: 'add_iconic', iconicKind: 'monument', x: 500 },
+    })
+    expect(badPartialAdd.isError).toBe(true)
+
+    const badPartialGen = await client.callTool({
+      name: 'generate_city',
+      arguments: { markerId: marker.id, iconics: [{ kind: 'monument', x: 500 }] },
+    })
+    expect(badPartialGen.isError).toBe(true)
+
+    // Exportação .png e .json via outputPath
+    const pngOut = path.join(dir, 'arcadia.png')
+    const jsonOut = path.join(dir, 'arcadia.city.json')
+    await client.callTool({ name: 'render_city_preview', arguments: { markerId: marker.id, maxWidth: 320, outputPath: pngOut } })
+    await client.callTool({ name: 'render_city_preview', arguments: { markerId: marker.id, maxWidth: 320, outputPath: jsonOut } })
+    expect((await readFile(pngOut)).subarray(0, 4).toString('hex')).toBe('89504e47')
+    expect(JSON.parse(await readFile(jsonOut, 'utf8')).city.name).toBe('Nova Arcádia')
+
+    // remove_iconic, remove_poi e delete_city
+    const remIc = parseTextContent(
+      await client.callTool({ name: 'edit_city', arguments: { markerId: marker.id, action: 'remove_iconic', id: arenaId } }),
+    ) as { ok: boolean; city: { iconics: { id: number }[] } }
+    expect(remIc.city.iconics.some((i) => i.id === arenaId)).toBe(false)
+
+    const remPoi = parseTextContent(
+      await client.callTool({ name: 'edit_city', arguments: { markerId: marker.id, action: 'remove_poi', id: grifoId } }),
+    ) as { ok: boolean; city: { pois: { id: number }[] } }
+    expect(remPoi.city.pois.some((p) => p.id === grifoId)).toBe(false)
+
+    const delCity = parseTextContent(
+      await client.callTool({ name: 'edit_city', arguments: { markerId: marker.id, action: 'delete_city' } }),
+    ) as { ok: boolean; deleted: boolean }
+    expect(delCity.deleted).toBe(true)
+    expect(session.requireWorld().cities).toBeUndefined()
+  }, 15_000)
 })

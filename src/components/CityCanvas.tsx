@@ -48,14 +48,26 @@ interface Cam {
 const ZOOM_MIN = 0.55
 const ZOOM_MAX = 8
 
-function normalizeDeg(deg: number): number {
+export function normalizeDeg(deg: number): number {
   let d = ((deg + 180) % 360 + 360) % 360 - 180
   if (d === -180) d = 180
   return Math.round(d)
 }
 
+/** Computes the new normalized rotation (in degrees, -180..180) when dragging around an iconic's center. */
+export function computeRotatedDeg(
+  startAngleRad: number,
+  startPointerAngle: number,
+  curPointerAngle: number,
+  snap15: boolean,
+): number {
+  const rawDeg = ((startAngleRad + (curPointerAngle - startPointerAngle)) * 180) / Math.PI
+  const snapped = snap15 ? Math.round(rawDeg / 15) * 15 : rawDeg
+  return normalizeDeg(snapped)
+}
+
 /** True when pointer (cx, cy) is on the outer dashed selection outline / rotation handles of a selected iconic building. */
-function hitIconicRotateZone(ic: PlacedIconic, cx: number, cy: number, zoom: number): boolean {
+export function hitIconicRotateZone(ic: PlacedIconic, cx: number, cy: number, zoom: number): boolean {
   const handleDist = ic.frontExtent * 1.08
   const handleSlop = 12 / Math.max(0.5, zoom)
   for (const dir of [1, -1]) {
@@ -134,7 +146,7 @@ export function CityCanvas({
     setCam((c) => ({ ...c, x: focus.x, y: focus.y, zoom: Math.max(c.zoom, 1.8) }))
   }, [focus])
 
-  // Space-to-pan keyboard listener.
+  // Space-to-pan keyboard listener (also resets on window blur so pan mode can never get stuck).
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !isTyping(e.target)) setSpaceDown(true)
@@ -142,11 +154,14 @@ export function CityCanvas({
     const onUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceDown(false)
     }
+    const onBlur = () => setSpaceDown(false)
     window.addEventListener('keydown', onDown)
     window.addEventListener('keyup', onUp)
+    window.addEventListener('blur', onBlur)
     return () => {
       window.removeEventListener('keydown', onDown)
       window.removeEventListener('keyup', onUp)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 
@@ -247,6 +262,31 @@ export function CityCanvas({
     })
   }
 
+  const zoomAtRef = useRef(zoomAt)
+  zoomAtRef.current = zoomAt
+
+  // Non-passive wheel listener so e.preventDefault() reliably blocks page scroll without browser warnings.
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const factor = Math.pow(1.0016, -e.deltaY)
+      zoomAtRef.current(factor, e.clientX, e.clientY)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  const cancelGesture = (target?: HTMLCanvasElement, pointerId?: number) => {
+    dragRef.current = null
+    setDragPreview(null)
+    setHoverCursor('default')
+    if (target && pointerId !== undefined && target.hasPointerCapture(pointerId)) {
+      target.releasePointerCapture(pointerId)
+    }
+  }
+
   return (
     <main className="map-area">
       <canvas
@@ -255,11 +295,6 @@ export function CityCanvas({
         tabIndex={0}
         aria-label={`Mapa da cidade ${city.name}`}
         style={{ cursor: spaceDown ? 'grab' : tool === 'add_poi' ? 'crosshair' : hoverCursor }}
-      onWheel={(e) => {
-        e.preventDefault()
-        const factor = Math.pow(1.0016, -e.deltaY)
-        zoomAt(factor, e.clientX, e.clientY)
-      }}
       onPointerDown={(e) => {
         e.currentTarget.focus()
         if (e.button === 1 || spaceDown) {
@@ -364,10 +399,12 @@ export function CityCanvas({
         const [cx, cy] = clientToCity(e.clientX, e.clientY)
         if (d.mode === 'rotate') {
           const curPointerAngle = Math.atan2(cy - d.cy, cx - d.cx)
-          const rawDeg = ((d.startAngleRad + (curPointerAngle - d.startPointerAngle)) * 180) / Math.PI
-          const snapped = e.shiftKey ? Math.round(rawDeg / 15) * 15 : rawDeg
           d.moved = true
-          setDragPreview({ type: 'iconic-rotate', id: d.id, rotation: normalizeDeg(snapped) })
+          setDragPreview({
+            type: 'iconic-rotate',
+            id: d.id,
+            rotation: computeRotatedDeg(d.startAngleRad, d.startPointerAngle, curPointerAngle, e.shiftKey),
+          })
           return
         }
         const nx = clamp(cx + d.offsetX, 30, CITY_WIDTH - 30)
@@ -393,6 +430,7 @@ export function CityCanvas({
           setDragPreview(null)
         }
       }}
+      onPointerCancel={(e) => cancelGesture(e.currentTarget, e.pointerId)}
       onKeyDown={(e) => {
         if (e.key === '+' || e.key === '=') {
           e.preventDefault()

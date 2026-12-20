@@ -422,13 +422,13 @@ export function buildCityRecordFromContext(
         ? nameIconic(kind, name, culture, rng, taken)
         : spec.name.trim().slice(0, MAX_NAME_LEN)
     taken.push(iconicName)
+    const hasCoords = typeof spec !== 'string' && spec.x !== undefined && spec.y !== undefined
     const iconic: CityIconic = {
       id: nextId++,
       kind,
       name: iconicName,
       notes: typeof spec === 'string' ? '' : (spec.notes ?? '').slice(0, MAX_NOTES_LEN),
-      ...(typeof spec !== 'string' && spec.x !== undefined ? { x: r2(clamp(spec.x, 40, CITY_WIDTH - 40)) } : {}),
-      ...(typeof spec !== 'string' && spec.y !== undefined ? { y: r2(clamp(spec.y, 40, CITY_HEIGHT - 40)) } : {}),
+      ...(hasCoords ? { x: r2(clamp(spec.x!, 40, CITY_WIDTH - 40)), y: r2(clamp(spec.y!, 40, CITY_HEIGHT - 40)) } : {}),
       ...(typeof spec !== 'string' && spec.rotation !== undefined ? { rotation: r2(clamp(spec.rotation, -180, 180)) } : {}),
       ...(opts.iconics ? {} : { auto: true as const }),
     }
@@ -538,13 +538,13 @@ export function addCityIconic(
   const id = city.nextId
   const rng = rngFor(city.seed, `iconic:${id}`)
   const taken = [...city.iconics.map((i) => i.name), ...city.pois.map((p) => p.name)]
+  const hasCoords = opts.x !== undefined && opts.y !== undefined
   const iconic: CityIconic = {
     id,
     kind,
     name: (opts.name?.trim() || nameIconic(kind, city.name, city.culture, rng, taken)).slice(0, MAX_NAME_LEN),
     notes: (opts.notes ?? '').slice(0, MAX_NOTES_LEN),
-    ...(opts.x !== undefined ? { x: r2(clamp(opts.x, 40, CITY_WIDTH - 40)) } : {}),
-    ...(opts.y !== undefined ? { y: r2(clamp(opts.y, 40, CITY_HEIGHT - 40)) } : {}),
+    ...(hasCoords ? { x: r2(clamp(opts.x!, 40, CITY_WIDTH - 40)), y: r2(clamp(opts.y!, 40, CITY_HEIGHT - 40)) } : {}),
     ...(opts.rotation !== undefined ? { rotation: r2(clamp(opts.rotation, -180, 180)) } : {}),
   }
   return [{ ...city, iconics: [...city.iconics, iconic], nextId: id + 1 }, iconic]
@@ -571,7 +571,11 @@ export function patchCityIconic(city: CityRecord, iconicId: number, patch: CityI
   if (patch.x === null || patch.y === null) {
     delete next.x
     delete next.y
-  } else {
+  } else if (patch.x !== undefined && patch.y !== undefined) {
+    next.x = r2(clamp(patch.x, 40, CITY_WIDTH - 40))
+    next.y = r2(clamp(patch.y, 40, CITY_HEIGHT - 40))
+  } else if (old.x !== undefined && old.y !== undefined) {
+    // Allow single-axis update only when the iconic already has valid (x, y) coordinates.
     if (patch.x !== undefined) next.x = r2(clamp(patch.x, 40, CITY_WIDTH - 40))
     if (patch.y !== undefined) next.y = r2(clamp(patch.y, 40, CITY_HEIGHT - 40))
   }

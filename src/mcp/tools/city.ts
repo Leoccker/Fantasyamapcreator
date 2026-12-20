@@ -86,14 +86,18 @@ function summarizeCity(city: CityRecord) {
   }
 }
 
-const iconicSpecSchema = z.object({
-  kind: z.enum(ICONIC_KINDS),
-  name: z.string().max(TEXT_LIMITS.name).optional(),
-  notes: z.string().max(TEXT_LIMITS.notes).optional(),
-  x: z.number().min(40).max(960).optional(),
-  y: z.number().min(40).max(960).optional(),
-  rotation: z.number().min(-180).max(180).optional(),
-})
+const iconicSpecSchema = z
+  .object({
+    kind: z.enum(ICONIC_KINDS),
+    name: z.string().max(TEXT_LIMITS.name).optional(),
+    notes: z.string().max(TEXT_LIMITS.notes).optional(),
+    x: z.number().min(40).max(960).optional(),
+    y: z.number().min(40).max(960).optional(),
+    rotation: z.number().min(-180).max(180).optional(),
+  })
+  .refine((v) => (v.x === undefined) === (v.y === undefined), {
+    message: 'x e y devem ser informados juntos.',
+  })
 
 export function registerCityTools({ server, session, workdir, remote }: ToolContext): void {
   server.registerTool(
@@ -243,7 +247,7 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
       if (!current) throw new Error(`Nenhuma cidade gerada para o marcador ${args.markerId}.`)
 
       if (args.action === 'delete_city') {
-        session.edit((w) => removeCity(w, args.markerId), { reason: 'edit_city:delete' })
+        session.edit((w) => removeCity(w, args.markerId), { reason: 'edit_city:delete_city' })
         return jsonResult({ ok: true, deleted: true, markerId: args.markerId })
       }
 
@@ -267,11 +271,13 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
           break
         case 'add_iconic': {
           if (!args.iconicKind) throw new Error('iconicKind é obrigatório para add_iconic.')
+          const hasX = typeof args.x === 'number'
+          const hasY = typeof args.y === 'number'
+          if (hasX !== hasY) throw new Error('x e y devem ser informados juntos para add_iconic.')
           const res = addCityIconic(current, args.iconicKind, {
             name: args.name,
             notes: args.notes,
-            ...(typeof args.x === 'number' ? { x: args.x } : {}),
-            ...(typeof args.y === 'number' ? { y: args.y } : {}),
+            ...(hasX && hasY ? { x: args.x as number, y: args.y as number } : {}),
             ...(typeof args.rotation === 'number' ? { rotation: args.rotation } : {}),
           })
           if (!res) throw new Error('Limite de prédios icônicos atingido.')
@@ -280,6 +286,15 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
         }
         case 'update_iconic': {
           if (!args.id) throw new Error('id é obrigatório para update_iconic.')
+          const existingIconic = current.iconics.find((i) => i.id === args.id)
+          if (!existingIconic) throw new Error(`Prédio icônico ${args.id} não encontrado.`)
+          if (args.x !== null && args.y !== null) {
+            const hasX = typeof args.x === 'number'
+            const hasY = typeof args.y === 'number'
+            if (hasX !== hasY && (existingIconic.x === undefined || existingIconic.y === undefined)) {
+              throw new Error('x e y devem ser informados juntos ao posicionar um prédio icônico sem coordenadas.')
+            }
+          }
           const updated = patchCityIconic(current, args.id, {
             kind: args.iconicKind,
             name: args.name,
@@ -288,11 +303,16 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
             y: args.y,
             rotation: args.rotation,
           })
-          next = args.x !== undefined || args.y !== undefined ? relocateOverlappingAutoPois(updated) : updated
+          const shouldRelocate =
+            args.x !== undefined || args.y !== undefined || args.iconicKind !== undefined || args.rotation !== undefined
+          next = shouldRelocate ? relocateOverlappingAutoPois(updated) : updated
           break
         }
         case 'remove_iconic': {
           if (!args.id) throw new Error('id é obrigatório para remove_iconic.')
+          if (!current.iconics.some((i) => i.id === args.id)) {
+            throw new Error(`Prédio icônico ${args.id} não encontrado.`)
+          }
           next = removeCityIconic(current, args.id)
           break
         }
@@ -308,6 +328,9 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
         }
         case 'update_poi': {
           if (!args.id) throw new Error('id é obrigatório para update_poi.')
+          if (!current.pois.some((p) => p.id === args.id)) {
+            throw new Error(`POI urbano ${args.id} não encontrado.`)
+          }
           next = patchCityPoi(current, args.id, {
             kind: args.poiKind,
             name: args.name,
@@ -319,6 +342,9 @@ export function registerCityTools({ server, session, workdir, remote }: ToolCont
         }
         case 'remove_poi': {
           if (!args.id) throw new Error('id é obrigatório para remove_poi.')
+          if (!current.pois.some((p) => p.id === args.id)) {
+            throw new Error(`POI urbano ${args.id} não encontrado.`)
+          }
           next = removeCityPoi(current, args.id)
           break
         }

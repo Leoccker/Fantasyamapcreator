@@ -1,9 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { CITY_SIZE_NAMES, upsertCity } from '../core/city'
-import { createCityForMarker } from '../core/cityGen'
+import { CITY_SIZE_NAMES, parseStandaloneCity, serializeStandaloneCity, upsertCity } from '../core/city'
+import { createCityForMarker, getCityLayout } from '../core/cityGen'
 import { generate } from '../core/generate'
 import { addMarker } from '../core/items'
+import { computeRotatedDeg, hitIconicRotateZone, normalizeDeg } from './CityCanvas'
 import { CityView } from './CityView'
 import { PlacesPanel } from './PlacesPanel'
 import { TopBar } from './TopBar'
@@ -138,5 +139,37 @@ describe('interface de mapas de cidades', () => {
     expect(html).toContain('Exportar PNG')
     expect(html).toContain('Exportar SVG')
     expect(html).toContain('Gazetteer')
+  })
+
+  it('helpers de rotação do CityCanvas detectam alças/bordas, travam em 15° com Shift e preservam import/export standalone', () => {
+    const w0 = generate({ seed: 'ui-city-rot', width: 400, height: 300, continents: 2, waterPct: 55, cellCount: 1200, kingdoms: 1 })
+    const [w1, sel] = addMarker(w0, 'capital', 200, 150)
+    const marker = w1.markers.find((m) => m.id === sel.id)!
+    const city = createCityForMarker(w1, marker, {
+      name: 'Valdoria',
+      iconics: [{ kind: 'academy', x: 500, y: 500, rotation: 0 }],
+    })
+    const layout = getCityLayout(city)
+    const ic = layout.iconics[0]
+
+    // Centro do prédio icônico NÃO ativa a zona de rotação (ativa arraste de movimento)
+    expect(hitIconicRotateZone(ic, ic.x, ic.y, 1)).toBe(false)
+    // Alça frontal e alça traseira ativam a zona de rotação
+    const handleDist = ic.frontExtent * 1.08
+    expect(hitIconicRotateZone(ic, ic.x + handleDist, ic.y, 1)).toBe(true)
+    expect(hitIconicRotateZone(ic, ic.x - handleDist, ic.y, 1)).toBe(true)
+    // Longe do prédio não ativa
+    expect(hitIconicRotateZone(ic, ic.x + 250, ic.y, 1)).toBe(false)
+
+    // Cálculo de ângulo normalizado e snap de 15° com Shift
+    expect(normalizeDeg(185)).toBe(-175)
+    expect(normalizeDeg(-180)).toBe(180)
+    expect(computeRotatedDeg(0, 0, (22 * Math.PI) / 180, false)).toBe(22)
+    expect(computeRotatedDeg(0, 0, (22 * Math.PI) / 180, true)).toBe(15)
+    expect(computeRotatedDeg(0, 0, (26 * Math.PI) / 180, true)).toBe(30)
+
+    // Fluxo de exportação/importação standalone preserva todos os campos
+    const imported = parseStandaloneCity(serializeStandaloneCity(city))
+    expect(imported).toEqual(city)
   })
 })

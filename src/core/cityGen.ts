@@ -676,45 +676,57 @@ function buildWaterModel(city: CityRecord, coreR: number, rng: () => number): Wa
       const y = CY + ruy * t + rty * wobble
       center.push(x, y)
     }
-    // Build smooth ribbon polygon around centerline, terminating cleanly at the coastline mouth when coastal.
+    // Trim open-ocean portions from BOTH ends when coastal, keeping the longest dry-land span + 1 sample into the bay mouth.
+    let startIdx = 0
     let endIdx = steps
     if (city.hasCoast) {
-      let sawLand = false
+      let bestStart = -1
+      let bestEnd = -1
+      let runStart = -1
       for (let i = 0; i <= steps; i++) {
-        const x = center[2 * i]
-        const y = center[2 * i + 1]
-        const wet = isCoastWater(x, y)
+        const wet = isCoastWater(center[2 * i], center[2 * i + 1])
         if (!wet) {
-          sawLand = true
-        } else if (sawLand) {
-          // Extend just 2 samples past the shore so the river merges seamlessly into the bay.
-          endIdx = Math.min(steps, i + 1)
-          break
+          if (runStart === -1) runStart = i
+          if (i - runStart > bestEnd - bestStart) {
+            bestStart = runStart
+            bestEnd = i
+          }
+        } else {
+          runStart = -1
         }
       }
-      // If river started in the sea and flows inland (reversed), trim from the start instead.
-      if (!sawLand) endIdx = steps
+      if (bestStart === -1) {
+        // River lies entirely in open sea: omit it cleanly.
+        startIdx = 1
+        endIdx = 0
+      } else {
+        startIdx = Math.max(0, bestStart - 1)
+        endIdx = Math.min(steps, bestEnd + 1)
+      }
     }
-    const trimmedCenter = center.slice(0, (endIdx + 1) * 2)
-    for (let i = 0; i <= endIdx; i++) {
-      const x = trimmedCenter[2 * i]
-      const y = trimmedCenter[2 * i + 1]
-      const i0 = Math.max(0, i - 1)
-      const i1 = Math.min(endIdx, i + 1)
-      const dx = trimmedCenter[2 * i1] - trimmedCenter[2 * i0]
-      const dy = trimmedCenter[2 * i1 + 1] - trimmedCenter[2 * i0 + 1]
-      const len = Math.max(1e-4, Math.hypot(dx, dy))
-      const nx = -dy / len
-      const ny = dx / len
-      const mouthBoost = city.hasCoast && isCoastWater(x + rux * 45, y + ruy * 45) ? 1.35 : 1
-      const w = riverHalfWidth * mouthBoost * (0.92 + 0.16 * Math.sin(i * 0.35 + rp1))
-      leftBank.push(x + nx * w, y + ny * w)
-      rightBank.push(x - nx * w, y - ny * w)
+    const trimmedCount = endIdx - startIdx + 1
+    if (trimmedCount >= 2) {
+      const trimmedCenter = center.slice(startIdx * 2, (endIdx + 1) * 2)
+      for (let i = 0; i < trimmedCount; i++) {
+        const x = trimmedCenter[2 * i]
+        const y = trimmedCenter[2 * i + 1]
+        const i0 = Math.max(0, i - 1)
+        const i1 = Math.min(trimmedCount - 1, i + 1)
+        const dx = trimmedCenter[2 * i1] - trimmedCenter[2 * i0]
+        const dy = trimmedCenter[2 * i1 + 1] - trimmedCenter[2 * i0 + 1]
+        const len = Math.max(1e-4, Math.hypot(dx, dy))
+        const nx = -dy / len
+        const ny = dx / len
+        const mouthBoost = city.hasCoast && isCoastWater(x + rux * 45, y + ruy * 45) ? 1.35 : 1
+        const w = riverHalfWidth * mouthBoost * (0.92 + 0.16 * Math.sin((startIdx + i) * 0.35 + rp1))
+        leftBank.push(x + nx * w, y + ny * w)
+        rightBank.push(x - nx * w, y - ny * w)
+      }
+      const rPoly = [...leftBank]
+      for (let i = rightBank.length - 2; i >= 0; i -= 2) rPoly.push(rightBank[i], rightBank[i + 1])
+      riverCenterline = trimmedCenter
+      riverPoly = rPoly
     }
-    const rPoly = [...leftBank]
-    for (let i = rightBank.length - 2; i >= 0; i -= 2) rPoly.push(rightBank[i], rightBank[i + 1])
-    riverCenterline = trimmedCenter
-    riverPoly = rPoly
   }
 
   const isRiverWater = (x: number, y: number, pad = 0): boolean => {
@@ -2178,6 +2190,14 @@ function clipPolylineOutsideConvexPolygon(pts: readonly number[], poly: readonly
 export function relocateOverlappingAutoPois(city: CityRecord): CityRecord {
   if (!city.pois.some((p) => p.auto) || !city.iconics.length) return city
   const layout = getCityLayout(city)
+  const isInWater = (x: number, y: number): boolean => {
+    if (layout.coastPoly && pointInPolygon(x, y, layout.coastPoly)) return true
+    if (layout.riverCenterline && distToPolyline(x, y, layout.riverCenterline) <= layout.riverHalfWidth + 6) return true
+    return false
+  }
+  const overlapsAnyIconic = (x: number, y: number, skip?: PlacedIconic): boolean =>
+    layout.iconics.some((ic) => ic !== skip && (pointInsideOrNearPoly(x, y, ic.precinctPoly, 20) || Math.hypot(x - ic.x, y - ic.y) < ic.precinctR + 14))
+
   let changed = false
   const nextPois = city.pois.map((poi) => {
     if (!poi.auto) return poi
@@ -2191,10 +2211,29 @@ export function relocateOverlappingAutoPois(city: CityRecord): CityRecord {
         const dx = x - ic.x
         const dy = y - ic.y
         const d = Math.hypot(dx, dy)
-        if (d < minR) {
-          const ang = d > 1e-3 ? Math.atan2(dy, dx) : (poi.id * 1.618) % (Math.PI * 2)
-          x = clamp(ic.x + Math.cos(ang) * (minR + 6), 36, CITY_WIDTH - 36)
-          y = clamp(ic.y + Math.sin(ang) * (minR + 6), 36, CITY_HEIGHT - 36)
+        if (d < minR || pointInsideOrNearPoly(x, y, ic.precinctPoly, 20)) {
+          const baseAng = d > 1e-3 ? Math.atan2(dy, dx) : (poi.id * 1.618) % (Math.PI * 2)
+          const targetR = minR + 6
+          let chosenX = clamp(ic.x + Math.cos(baseAng) * targetR, 36, CITY_WIDTH - 36)
+          let chosenY = clamp(ic.y + Math.sin(baseAng) * targetR, 36, CITY_HEIGHT - 36)
+          // Search angles around the iconic so relocated POIs never land in coastal/river water or another iconic!
+          for (let step = 0; step < 12; step++) {
+            const offset = step === 0 ? 0 : (step % 2 === 1 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 6)
+            const a = baseAng + offset
+            const cx = clamp(ic.x + Math.cos(a) * targetR, 36, CITY_WIDTH - 36)
+            const cy = clamp(ic.y + Math.sin(a) * targetR, 36, CITY_HEIGHT - 36)
+            if (!isInWater(cx, cy) && !overlapsAnyIconic(cx, cy, ic)) {
+              chosenX = cx
+              chosenY = cy
+              break
+            }
+            if (step === 0 && !isInWater(cx, cy)) {
+              chosenX = cx
+              chosenY = cy
+            }
+          }
+          x = chosenX
+          y = chosenY
           pushed = true
           moved = true
         }

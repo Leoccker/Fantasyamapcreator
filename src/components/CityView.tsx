@@ -119,7 +119,8 @@ export function CityView({
 
   const handlePatchIconic = (id: number, patch: CityIconicPatch) => {
     const updated = patchCityIconic(city, id, patch)
-    const shouldRelocate = patch.x !== undefined || patch.y !== undefined
+    const shouldRelocate =
+      patch.x !== undefined || patch.y !== undefined || patch.kind !== undefined || patch.rotation !== undefined
     onCommitCity(shouldRelocate ? relocateOverlappingAutoPois(updated) : updated)
   }
 
