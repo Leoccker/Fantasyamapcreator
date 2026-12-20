@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
+import { CITY_SIZE_NAMES, findCity, removeCity, upsertCity, type CityRecord } from '../core/city'
+import { createCityForMarker } from '../core/cityGen'
 import { generateGazetteer } from '../core/gazetteer'
 import { DEFAULTS, generate, type GenInput } from '../core/generate'
 import { createHistory, type History } from '../core/history'
@@ -36,6 +38,7 @@ import { DEFAULT_LAYERS, type Layers } from '../render/draw'
 import { renderPng, type SubmapInset } from '../render/renderer'
 import type { View } from '../render/view'
 import { BiomeLegend } from './BiomeLegend'
+import { CityView } from './CityView'
 import { ConfirmDiscard } from './ConfirmDiscard'
 import { GeneratorPanel, type GenForm } from './GeneratorPanel'
 import { LayerToggles } from './LayerToggles'
@@ -45,7 +48,7 @@ import { PlacesPanel } from './PlacesPanel'
 import { Section } from './Section'
 import type { Status } from './StatusMessage'
 import { ToolPanel, type SubmapConfig } from './ToolPanel'
-import { TopBar, type TopBarSubmapItem } from './TopBar'
+import { TopBar, type TopBarCityItem, type TopBarSubmapItem } from './TopBar'
 import { ThemePicker } from './ThemePicker'
 import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
@@ -215,6 +218,7 @@ export function App() {
   const [riverCommand, setRiverCommand] = useState<RouteCommand | null>(null)
   const [submapRect, setSubmapRect] = useState<CropRect | null>(null)
   const [submapConfig, setSubmapConfig] = useState<SubmapConfig>(DEFAULT_SUBMAP_CONFIG)
+  const [activeCityMarkerId, setActiveCityMarkerId] = useState<number | null>(null)
   const [toolsOpenKey, setToolsOpenKey] = useState(0)
   const [pendingView, setPendingView] = useState<{ view: View; n: number } | null>(null)
   const pendingViewSeq = useRef(0)
@@ -260,6 +264,7 @@ export function App() {
       setBrush((b) => ({ ...b, radius: scaleRadius(b.radius, prev, next) }))
     }
     setSelection(null)
+    setActiveCityMarkerId(null)
     setMeasure({ points: [], cursor: null })
     setMeasureReset((n) => n + 1)
     setSubmapRect(null)
@@ -742,6 +747,63 @@ export function App() {
     [submapTree, directChildren],
   )
 
+  const topBarCities = useMemo<TopBarCityItem[]>(
+    () =>
+      (world.cities ?? []).map((c) => ({
+        markerId: c.markerId,
+        name: c.name,
+        sizeLabel: CITY_SIZE_NAMES[c.size],
+        iconicCount: c.iconics.length,
+      })),
+    [world.cities],
+  )
+
+  const openCityForMarker = (markerId: number) => {
+    const marker = world.markers.find((m) => m.id === markerId)
+    if (!marker) return
+    const existing = findCity(world, markerId)
+    if (existing) {
+      setActiveCityMarkerId(markerId)
+      say(`Mapa urbano de ${existing.name} aberto.`)
+      return
+    }
+    const created = createCityForMarker(world, marker)
+    commit(upsertCity(world, created), `Mapa da cidade "${created.name}" gerado.`)
+    setActiveCityMarkerId(markerId)
+  }
+
+  const deleteCityByMarker = (markerId: number) => {
+    const existing = findCity(world, markerId)
+    if (!existing) return
+    commit(removeCity(world, markerId), `Mapa da cidade "${existing.name}" excluído.`)
+    if (activeCityMarkerId === markerId) setActiveCityMarkerId(null)
+  }
+
+  const activeCity = activeCityMarkerId !== null ? findCity(world, activeCityMarkerId) : undefined
+
+  if (activeCity) {
+    return (
+      <CityView
+        city={activeCity}
+        theme={world.settings.theme}
+        worldLabel={worldLabel(world)}
+        canUndo={history.canUndo()}
+        canRedo={history.canRedo()}
+        status={status}
+        onUndo={undo}
+        onRedo={redo}
+        onTheme={(theme) => commit(patchSettings(world, { theme }), 'Estilo do mapa alterado.', false)}
+        onCommitCity={(nextCity: CityRecord, msg?: string) => commit(upsertCity(world, nextCity), msg)}
+        onDeleteCity={() => deleteCityByMarker(activeCity.markerId)}
+        onReturnToWorld={() => {
+          setActiveCityMarkerId(null)
+          say(`De volta ao mapa ${worldLabel(world)}.`)
+        }}
+        onStatus={say}
+      />
+    )
+  }
+
   return (
     <>
       <div className="top">
@@ -769,6 +831,9 @@ export function App() {
           childSubmaps={childSubmaps}
           onOpenSubmap={openChildSubmap}
           onDeleteSubmap={deleteChildSubmap}
+          cities={topBarCities}
+          onOpenCity={openCityForMarker}
+          onDeleteCity={deleteCityByMarker}
           status={status}
           live={liveSync}
           onPushLive={() => {
@@ -854,6 +919,7 @@ export function App() {
             }}
             onRerollStateNames={(id) => commit(rerollStateNames(world, id, ++rerollSalt.current), 'Nomes sorteados pela cultura.')}
             onCreateKingdomSubmap={startKingdomSubmap}
+            onOpenCity={openCityForMarker}
           />
         </Section>
       </aside>

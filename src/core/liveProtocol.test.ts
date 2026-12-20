@@ -50,7 +50,7 @@ describe('liveProtocol', () => {
 
   it('detects changedWorldKeys by reference identity across WORLD_KEYS', () => {
     const base = generate({ seed: 'proto-3', width: 1000, height: 625, cellCount: 1500, continents: 2, waterPct: 55, kingdoms: 2 })
-    expect(new Set(WORLD_KEYS)).toEqual(new Set(Object.keys(base)))
+    expect(new Set(WORLD_KEYS)).toEqual(new Set([...Object.keys(base), 'cities']))
     expect(changedWorldKeys(base, base)).toEqual([])
 
     const [withMarker] = addMarker(base, 'port', 250, 200)

@@ -5,6 +5,7 @@ import { registerPrompts } from './prompts'
 import { registerResources } from './resources'
 import { MapSession } from './session'
 import { registerAuditLayout } from './tools/auditLayout'
+import { registerCityTools } from './tools/city'
 import type { ToolContext } from './tools/context'
 import { registerEditorView } from './tools/editorView'
 import { registerIcons } from './tools/icons'
@@ -26,10 +27,12 @@ import { registerSubmapTool } from './tools/submap'
 /** Ferramentas de CPU pesada: no modo hospedado rodam uma por vez na fila global do processo. */
 const HEAVY_TOOLS = new Set([
   'create_submap',
+  'generate_city',
   'generate_world',
   'import_svg_outline',
   'regenerate_kingdoms',
   'regenerate_places',
+  'render_city_preview',
   'render_preview',
 ])
 
@@ -92,6 +95,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
   registerRiverTools(ctx)
   registerSettingsTools(ctx)
   registerSubmapTool(ctx)
+  registerCityTools(ctx)
   registerRenderTools(ctx)
   registerLiveTools(ctx)
   registerEditorView(ctx)

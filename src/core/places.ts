@@ -917,12 +917,14 @@ export function generatePlaces(w: World, options: GeneratePlacesOptions = {}): W
   for (const st of w.states) if (st.capital !== null) capitalIds.add(st.capital)
 
   const kept: Marker[] = []
+  const cityMarkerIds = new Set((w.cities ?? []).map((c) => c.markerId))
   let removed = 0
   for (const m of w.markers) {
     const cat = markerCategory(m.kind)
     const isProtected =
       preserveExisting ||
       !m.auto ||
+      cityMarkerIds.has(m.id) ||
       m.kind === 'capital' ||
       capitalIds.has(m.id) ||
       cat === 'other' ||

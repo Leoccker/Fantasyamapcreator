@@ -2,6 +2,7 @@
 // the Delaunay/Voronoi mesh is rebuilt from `points` at runtime (see mesh.ts).
 // biome and rivers are derivable, but are saved so the JSON is usable as game data on its own.
 import { BIOME_COUNT, biomeSet, CLASSIC_BIOMES, isPaintable, isWaterBiome, NO_BIOME, type LandBiome } from './biomes'
+import { CITY_LIMITS, CityParseError, parseCityRecord, type CityRecord } from './city'
 import { deriveFeatures } from './features'
 import { ICON_LIMITS, isIconSrc, MARKER_KINDS, type CustomIcon, type MarkerKind } from './icons'
 import { NAME_CULTURES, type NameCulture } from './names'
@@ -225,6 +226,8 @@ export interface World {
   nextId: number
   /** Uploaded marker icons. Kept when a new map is generated, like the settings. */
   icons: CustomIcon[]
+  /** Optional procedural city maps attached to World.markers by markerId (omitted when empty). */
+  cities?: CityRecord[]
   settings: MapSettings
 }
 
@@ -255,6 +258,8 @@ function serializeWorldField(w: World, key: keyof World): unknown {
       return sparseOverride(w.biomeOverride)
     case 'stateId':
       return Array.from(w.stateId)
+    case 'cities':
+      return w.cities ?? []
     default:
       return w[key]
   }
@@ -352,7 +357,32 @@ export function parseWorldObject(raw: unknown): World {
   // v1-v4 files have no settings: use the defaults.
   const settings = version >= 5 ? parseSettings(o.settings, version) : { ...DEFAULT_SETTINGS }
 
-  return { version: WORLD_VERSION, ...terrain, params, biome, rivers, ...places, settings }
+  // Optional procedural city maps linked to World.markers.
+  const cities = parseCities(o.cities, places.markers)
+
+  return { version: WORLD_VERSION, ...terrain, params, biome, rivers, ...places, ...(cities ? { cities } : {}), settings }
+}
+
+function parseCities(v: unknown, markers: readonly Marker[]): CityRecord[] | undefined {
+  if (v === undefined) return undefined
+  if (!Array.isArray(v)) throw new WorldParseError('cities deve ser uma lista.')
+  if (v.length > CITY_LIMITS.cities) throw new WorldParseError(`cities: no máximo ${CITY_LIMITS.cities} cidades.`)
+  if (!v.length) return undefined
+  const validMarkers = new Set(markers.map((m) => m.id))
+  const seen = new Set<number>()
+  const out: CityRecord[] = []
+  for (let i = 0; i < v.length; i++) {
+    try {
+      const city = parseCityRecord(v[i], `cities[${i}]`, validMarkers)
+      if (seen.has(city.markerId)) throw new WorldParseError(`cities[${i}]: já existe uma cidade para o marcador ${city.markerId}.`)
+      seen.add(city.markerId)
+      out.push(city)
+    } catch (err) {
+      if (err instanceof CityParseError) throw new WorldParseError(err.message)
+      throw err
+    }
+  }
+  return out
 }
 
 export const MAX_BORDER_RUNS = 512

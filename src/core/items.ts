@@ -341,7 +341,13 @@ export function removeItem(w: World, sel: Sel): World {
   if (sel.type === 'route') return { ...w, routes: w.routes.filter((r) => r.id !== sel.id) }
   if (sel.type === 'river') return { ...w, rivers: w.rivers.filter((r) => r.id !== sel.id) }
   const states = w.states.map((s) => (s.capital === sel.id ? { ...s, capital: null } : s))
-  return { ...w, markers: w.markers.filter((m) => m.id !== sel.id), states }
+  const next: World = { ...w, markers: w.markers.filter((m) => m.id !== sel.id), states }
+  if (w.cities?.some((c) => c.markerId === sel.id)) {
+    const cities = w.cities.filter((c) => c.markerId !== sel.id)
+    if (cities.length) next.cities = cities
+    else delete next.cities
+  }
+  return next
 }
 
 /**
@@ -415,6 +421,7 @@ export function hasHandEdits(w: World): boolean {
     w.markers.some((m) => !m.auto) ||
     w.labels.some((l) => !l.auto) ||
     w.routes.some((r) => !r.auto) ||
-    w.rivers.some((r) => !r.auto)
+    w.rivers.some((r) => !r.auto) ||
+    Boolean(w.cities?.length)
   )
 }
