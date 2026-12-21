@@ -9,10 +9,10 @@ import { resolveSafePath } from '../session'
 import { inspectWorld, LAND_BIOME_KEYS } from '../spatial'
 import { MAX_SVG_BYTES, rasterizeSvgMask } from '../svgImport'
 import type { ToolContext } from './context'
-import { genInputShapeFor, jsonResult, localOnly, parseBiomeList } from './shared'
+import { genInputShape, jsonResult, localOnly, parseBiomeList } from './shared'
 
 export function registerImportSvg({ server, session, workdir, remote }: ToolContext): void {
-  const { seed, size, continents, kingdoms, placesDensity, biomes, title, theme } = genInputShapeFor(remote)
+  const { seed, size, continents, kingdoms, placesDensity, biomes, title, theme } = genInputShape
   server.registerTool(
     'import_svg_outline',
     {

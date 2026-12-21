@@ -57,25 +57,14 @@ export const boundsSchema = z.object({
   maxY: z.number(),
 })
 
-const HOSTED_SIZE_IDS = SIZE_IDS.filter((id) => id !== 'huge') as ['small', 'medium', 'large']
-
-const fullSizeSchema = z
+export const sizeSchema = z
   .enum(SIZE_IDS)
   .optional()
   .describe('Preset de tamanho: small (1000x625), medium (1600x1000), large (2400x1500), huge (3200x2000).')
 
-/** Schema de preset de tamanho; omite `huge` no modo hospedado (só o enum em runtime muda). */
-export function sizeSchemaFor(remote: boolean | undefined): typeof fullSizeSchema {
-  if (!remote) return fullSizeSchema
-  return z
-    .enum(HOSTED_SIZE_IDS)
-    .optional()
-    .describe('Preset de tamanho: small (1000x625), medium (1600x1000), large (2400x1500).') as unknown as typeof fullSizeSchema
-}
-
 export const genInputShape = {
   seed: z.string().min(1).max(120).optional().describe('Seed determinística do mapa (ex.: "arquipelago-norte").'),
-  size: fullSizeSchema,
+  size: sizeSchema,
   template: z
     .enum(WORLD_TEMPLATES)
     .optional()
@@ -107,15 +96,6 @@ export const genInputShape = {
     .enum(THEMES)
     .optional()
     .describe('Tema visual opcional do mapa: parchment (pergaminho, padrão), nautical (carta náutica), dark (sombrio), political (atlas político) ou print (preto e branco).'),
-}
-
-/** genInputShape sem o tamanho `huge` no modo hospedado (o tipo é o mesmo; só o enum em runtime muda). */
-export function genInputShapeFor(remote: boolean | undefined): typeof genInputShape {
-  if (!remote) return genInputShape
-  return {
-    ...genInputShape,
-    size: sizeSchemaFor(remote),
-  }
 }
 
 /** Campos de caminho em disco: omitidos do schema no modo hospedado, então o modelo nem os vê e o zod os descarta. */

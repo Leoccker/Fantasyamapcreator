@@ -54,7 +54,7 @@ function rawInitialize(base: string, ip: string) {
 }
 
 describe('hosted MCP over HTTP', () => {
-  it('hides disk paths, caps sizes and serves the live-preview of its own session only', async () => {
+  it('hides disk paths, supports huge maps, caps render width and serves the live-preview of its own session only', async () => {
     const { base } = await startApp()
     const { client } = await connect(base)
 
@@ -64,18 +64,61 @@ describe('hosted MCP over HTTP', () => {
       expect(props, tool.name).not.toContain('filePath')
       expect(props, tool.name).not.toContain('outputPath')
     }
-    const gen = tools.find((t) => t.name === 'generate_world')!
-    expect(JSON.stringify(gen.inputSchema)).not.toContain('huge')
-    const submap = tools.find((t) => t.name === 'create_submap')!
-    expect(JSON.stringify(submap.inputSchema)).not.toContain('huge')
+    for (const name of ['generate_world', 'create_submap', 'import_svg_outline']) {
+      const tool = tools.find((t) => t.name === name)!
+      const sizeProp = (tool.inputSchema as { properties?: { size?: { enum?: string[] } } }).properties?.size
+      expect(sizeProp?.enum, name).toContain('huge')
+    }
 
-    const huge = await client.callTool({ name: 'generate_world', arguments: { size: 'huge' } })
-    expect(huge.isError).toBe(true)
-    const hugeSubmap = await client.callTool({
-      name: 'create_submap',
-      arguments: { crop: { minX: 100, minY: 100, maxX: 500, maxY: 400 }, size: 'huge' },
-    })
-    expect(hugeSubmap.isError).toBe(true)
+    const huge = parseTextContent(
+      await client.callTool({ name: 'generate_world', arguments: { size: 'huge', seed: 'h-huge', kingdoms: 1, placesDensity: 'none' } }),
+    )
+    expect(huge.ok).toBe(true)
+    expect(huge.summary.meta.width).toBe(3200)
+    expect(huge.summary.meta.height).toBe(2000)
+    expect(huge.summary.meta.cellCount).toBeGreaterThanOrEqual(30000)
+
+    const hugeSubmap = parseTextContent(
+      await client.callTool({
+        name: 'create_submap',
+        arguments: { crop: { minX: 100, minY: 100, maxX: 1100, maxY: 725 }, size: 'huge', detail: 0 },
+      }),
+    )
+    expect(hugeSubmap.ok).toBe(true)
+    expect(hugeSubmap.summary.meta.width).toBe(3200)
+    expect(hugeSubmap.summary.meta.height).toBe(2000)
+
+    const nestedSubmap = parseTextContent(
+      await client.callTool({
+        name: 'create_submap',
+        arguments: { crop: { minX: 100, minY: 100, maxX: 1100, maxY: 725 }, size: 'small', detail: 0 },
+      }),
+    )
+    expect(nestedSubmap.ok).toBe(true)
+    expect(nestedSubmap.summary.meta.width).toBe(1000)
+    // Hosted mode keeps only the immediate parent across topology replacements to bound RAM.
+    const undoToParent = parseTextContent(await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } }))
+    expect(undoToParent.changed).toBe(true)
+    expect(undoToParent.status.canUndo).toBe(false)
+    const undoAgain = parseTextContent(await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } }))
+    expect(undoAgain.changed).toBe(false)
+
+    const hugeSvg = parseTextContent(
+      await client.callTool({
+        name: 'import_svg_outline',
+        arguments: {
+          svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><ellipse cx="80" cy="50" rx="60" ry="35" fill="#000"/></svg>',
+          size: 'huge',
+          seed: 'h-svg',
+          kingdoms: 1,
+          placesDensity: 'none',
+        },
+      }),
+    )
+    expect(hugeSvg.ok).toBe(true)
+    expect(Math.max(hugeSvg.summary.meta.width, hugeSvg.summary.meta.height)).toBe(3200)
+    expect(hugeSvg.summary.meta.cellCount).toBeGreaterThanOrEqual(30000)
+
     const tooWide = await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h1' } }).then(() =>
       client.callTool({ name: 'render_preview', arguments: { maxWidth: 3000 } }),
     )
@@ -104,7 +147,7 @@ describe('hosted MCP over HTTP', () => {
     const other = await connect(base, '198.51.100.9')
     const otherSave = await other.client.callTool({ name: 'save_world', arguments: {} })
     expect(otherSave.isError).toBe(true)
-  }, 30_000)
+  }, 60_000)
 
   it('limits sessions per IP and in total', async () => {
     const { base } = await startApp({ perIp: 2, maxSessions: 3 })

@@ -8,7 +8,7 @@ import { parseWorld, serializeWorld } from '../../core/world'
 import { resolveSafePath } from '../session'
 import { compactWorldCounts, inspectWorld, LAND_BIOME_KEYS } from '../spatial'
 import type { ToolContext } from './context'
-import { genInputShapeFor, jsonResult, parseBiomeList, writeFileEnsuringDir } from './shared'
+import { genInputShape, jsonResult, parseBiomeList, writeFileEnsuringDir } from './shared'
 
 export function registerLifecycleTools(ctx: ToolContext): void {
   const { server, session, remote } = ctx
@@ -19,7 +19,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
       description:
         'Gera um novo mapa procedural determinístico na sessão ativa e retorna um resumo compacto. ' +
         `Biomas de terra válidos: ${LAND_BIOME_KEYS.join(', ')}.`,
-      inputSchema: genInputShapeFor(remote),
+      inputSchema: genInputShape,
     },
     async (args) => {
       const preset = sizeById(args.size ?? 'medium')

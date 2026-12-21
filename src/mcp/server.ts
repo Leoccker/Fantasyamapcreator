@@ -59,7 +59,7 @@ export interface CreateServerOptions {
 
 export function createMapMcpServer(options: CreateServerOptions = {}): { server: McpServer; session: MapSession; liveBridge: LiveBridge } {
   const { remote } = options
-  const session = options.session ?? new MapSession(remote?.historyLimit)
+  const session = options.session ?? new MapSession(remote?.historyLimit, Boolean(remote))
   const liveBridge = options.liveBridge ?? new LiveBridge(session)
   const workdir = remote ? undefined : (options.workdir ?? process.env.MAP_MCP_WORKDIR)
   if (remote) liveBridge.attach({ mount: remote.mount, appUrl: remote.publicUrl })
