@@ -38,7 +38,10 @@ export class MapSession {
   private revision = 0
   private listeners = new Set<(event: SessionChangeEvent) => void>()
 
-  constructor(historyLimit = 50) {
+  constructor(
+    historyLimit = 50,
+    private readonly trimHistoryOnReplace = false,
+  ) {
     this.history = createHistory<World>(historyLimit)
   }
 
@@ -97,9 +100,11 @@ export class MapSession {
     const prev = this.requireWorld()
     const next = fn(prev)
     if (next === prev) return { world: prev, changed: false }
+    const replaced = next.points !== prev.points
+    if (replaced && this.trimHistoryOnReplace) this.history.clear()
     this.history.push(prev)
     this.current = next
-    this.emit(next, next.points !== prev.points, meta)
+    this.emit(next, replaced, meta)
     return { world: next, changed: true }
   }
 

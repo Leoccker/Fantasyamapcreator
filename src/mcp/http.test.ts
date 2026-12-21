@@ -88,6 +88,37 @@ describe('hosted MCP over HTTP', () => {
     expect(hugeSubmap.summary.meta.width).toBe(3200)
     expect(hugeSubmap.summary.meta.height).toBe(2000)
 
+    const nestedSubmap = parseTextContent(
+      await client.callTool({
+        name: 'create_submap',
+        arguments: { crop: { minX: 100, minY: 100, maxX: 1100, maxY: 725 }, size: 'small', detail: 0 },
+      }),
+    )
+    expect(nestedSubmap.ok).toBe(true)
+    expect(nestedSubmap.summary.meta.width).toBe(1000)
+    // Hosted mode keeps only the immediate parent across topology replacements to bound RAM.
+    const undoToParent = parseTextContent(await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } }))
+    expect(undoToParent.changed).toBe(true)
+    expect(undoToParent.status.canUndo).toBe(false)
+    const undoAgain = parseTextContent(await client.callTool({ name: 'undo_redo', arguments: { action: 'undo' } }))
+    expect(undoAgain.changed).toBe(false)
+
+    const hugeSvg = parseTextContent(
+      await client.callTool({
+        name: 'import_svg_outline',
+        arguments: {
+          svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><ellipse cx="80" cy="50" rx="60" ry="35" fill="#000"/></svg>',
+          size: 'huge',
+          seed: 'h-svg',
+          kingdoms: 1,
+          placesDensity: 'none',
+        },
+      }),
+    )
+    expect(hugeSvg.ok).toBe(true)
+    expect(Math.max(hugeSvg.summary.meta.width, hugeSvg.summary.meta.height)).toBe(3200)
+    expect(hugeSvg.summary.meta.cellCount).toBeGreaterThanOrEqual(30000)
+
     const tooWide = await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h1' } }).then(() =>
       client.callTool({ name: 'render_preview', arguments: { maxWidth: 3000 } }),
     )
