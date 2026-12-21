@@ -52,6 +52,12 @@ describe('MCP server end-to-end', () => {
       'update_settings',
     ])
 
+    for (const name of ['generate_world', 'create_submap', 'import_svg_outline']) {
+      const tool = tools.find((t) => t.name === name)!
+      const sizeProp = (tool.inputSchema as { properties?: { size?: { enum?: string[] } } }).properties?.size
+      expect(sizeProp?.enum, name).toContain('huge')
+    }
+
     const { resources } = await client.listResources()
     expect(resources.map((r) => r.uri).sort()).toEqual(['world://gazetteer.md', 'world://summary'])
 

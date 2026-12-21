@@ -5,9 +5,9 @@ import { createSubmap, resolveSubmapCrop } from '../../core/submap'
 import { round } from '../../core/world'
 import { inspectWorld } from '../spatial'
 import type { ToolContext } from './context'
-import { boundsSchema, jsonResult, sizeSchemaFor } from './shared'
+import { boundsSchema, jsonResult, sizeSchema } from './shared'
 
-export function registerSubmapTool({ server, session, remote }: ToolContext): void {
+export function registerSubmapTool({ server, session }: ToolContext): void {
   server.registerTool(
     'create_submap',
     {
@@ -32,11 +32,7 @@ export function registerSubmapTool({ server, session, remote }: ToolContext): vo
           .max(0.5)
           .optional()
           .describe('Margem relativa ao redor do reino quando `kingdomId` é usado (0..0.5, padrão: 0.1).'),
-        size: sizeSchemaFor(remote).describe(
-          remote
-            ? 'Tamanho do lado maior do submapa: small (1000), medium (1600, padrão) ou large (2400).'
-            : 'Tamanho do lado maior do submapa: small (1000), medium (1600, padrão), large (2400) ou huge (3200).',
-        ),
+        size: sizeSchema.describe('Tamanho do lado maior do submapa: small (1000), medium (1600, padrão), large (2400) ou huge (3200).'),
         detail: z
           .number()
           .min(0)
@@ -59,9 +55,6 @@ export function registerSubmapTool({ server, session, remote }: ToolContext): vo
       },
     },
     async (args) => {
-      if (remote && args.size === 'huge') {
-        throw new Error('Tamanho "huge" não é permitido no modo hospedado.')
-      }
       const parent = session.requireWorld()
       const crop = resolveSubmapCrop(parent, {
         crop: args.crop,
