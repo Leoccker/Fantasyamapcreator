@@ -523,7 +523,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       }
       if (plan.kind === 'adopt') {
         await adoptTree(ev, gen, plan.ask)
-        agentMapRef.current = ev.agentMapId
+        if (gen === genRef.current) agentMapRef.current = ev.agentMapId // a pergunta pode durar mais que a conexão
         return
       }
 

@@ -27,11 +27,13 @@ export function createShapeDraft(
   let cursor: [number, number] | null = null
   let lastClick = 0
   let closedBy: { x: number; y: number; t: number } | null = null // clique que fechou a última forma
+  let pressed = false // Backspace no meio de um gesto descasaria `points` de `anchors`
   let generation = 0 // um arrasto em andamento morre quando o rascunho é fechado ou cancelado
 
   const emit = () => onSync(points.length ? { points: [...points], anchors: [...anchors], cursor } : null)
   const clear = () => {
     generation++
+    pressed = false
     points = []
     anchors = []
     cursor = null
@@ -54,6 +56,7 @@ export function createShapeDraft(
       if (!points.length && closedBy && performance.now() - closedBy.t < DBLCLICK_MS && near(x, y, closedBy.x, closedBy.y)) {
         return { move() {}, end() {} }
       }
+      pressed = true
       const gen = generation
       const before = points.length
       let dragged = false
@@ -77,6 +80,7 @@ export function createShapeDraft(
         },
         end(commit) {
           if (gen !== generation) return
+          pressed = false
           if (!commit) {
             points.length = before
             cursor = null
@@ -115,7 +119,7 @@ export function createShapeDraft(
       emit()
     },
     popPoint() {
-      if (!points.length) return false
+      if (!points.length || pressed) return false
       points.length -= 2
       anchors.pop()
       emit()

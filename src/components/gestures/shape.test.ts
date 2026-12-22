@@ -75,6 +75,20 @@ describe('createShapeDraft', () => {
     expect(shape.popPoint()).toBe(false)
   })
 
+  it('Backspace durante o arrasto é ignorado: pontos e vértices seguem casados', () => {
+    const { shape, click, draft } = setup()
+    click(10, 10)
+    click(100, 10)
+    const g = shape.start(100, 100)
+    expect(shape.popPoint()).toBe(false)
+    g.move(50, 100)
+    expect(shape.popPoint()).toBe(false)
+    g.end(false)
+    expect(draft()).toMatchObject({ points: [10, 10, 100, 10], anchors: [{ x: 10, y: 10 }, { x: 100, y: 10 }] })
+    expect(shape.popPoint()).toBe(true)
+    expect(draft()).toMatchObject({ points: [10, 10], anchors: [{ x: 10, y: 10 }] })
+  })
+
   it('cancelar no meio do arrasto mata o gesto (troca de mapa)', () => {
     const { shape, closed, draft } = setup()
     const g = shape.start(10, 10)
