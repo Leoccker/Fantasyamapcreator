@@ -338,9 +338,8 @@ describe('LiveBridge', () => {
       await deltaSse.nextEvent() // initial rev 1
 
       // Edit into a submap (different points array -> replaced: true)
-      session.edit((w) => createSubmap(w, { crop: { minX: 150, minY: 100, maxX: 600, maxY: 380 }, size: 'small', detail: 0.2 }), {
-        reason: 'create_submap',
-      })
+      const crop = { minX: 150, minY: 100, maxX: 600, maxY: 380 }
+      session.addSubmap(createSubmap(parent, { crop, size: 'small', detail: 0.2 }), crop)
       const subEv = await deltaSse.nextEvent()
       expect(subEv.replaced).toBe(true)
       expect(subEv.worldJson).toBeTruthy()
@@ -452,6 +451,7 @@ describe('LiveBridge', () => {
       expect(viewFrame.event).toBe('view')
       expect(viewFrame.data as LiveViewEvent).toEqual({
         sessionId: session.id,
+        mapId: session.mapId,
         targetClientId: 'tab-a',
         layers: { tint: true },
       })
@@ -546,6 +546,94 @@ describe('LiveBridge', () => {
     } finally {
       await Promise.all([first.stop(), second.stop()])
       fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps agent and tab on independent maps (tree=1, ?mapId, /delete, old tabs)', async () => {
+    const session = new MapSession()
+    const bridge = new LiveBridge(session, 'http://localhost:5173')
+    bridges.push(bridge)
+    const status = await bridge.start({ port: 0 })
+    const gen = (seed: string) => generate({ seed, width: 600, height: 375, cellCount: 1000, continents: 1, waterPct: 45, kingdoms: 1 })
+    const parent = gen('two-owners')
+    const child = gen('two-owners-child')
+    session.setWorld(parent, null, { reason: 'generate_world' })
+    const rootId = session.mapId!
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` }
+    const post = (path: string, body: unknown) => fetch(`${status.url}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const url = `${status.url}/events?token=${encodeURIComponent(status.token!)}&delta=1`
+
+    const tab = await openSse(`${url}&tree=1&clientId=tab-new`)
+    const old = await openSse(`${url}&clientId=tab-old`)
+    try {
+      expect(await tab.nextFrame()).toMatchObject({
+        event: 'tree',
+        data: { reason: 'sync', agentMapId: rootId, maps: [{ id: rootId, parentId: null, rev: 1 }], sessionId: session.id },
+      })
+      await old.nextEvent()
+
+      const childId = session.addSubmap(child, { minX: 10, minY: 10, maxX: 200, maxY: 150 })
+      expect(await tab.nextFrame()).toMatchObject({ event: 'tree', data: { reason: 'create_submap', agentMapId: childId, rev: 2 } })
+      expect(await old.nextEvent()).toMatchObject({ replaced: true, mapId: childId, rev: 2 })
+
+      // A aba edita o pai com o agente no filho: os dois mapas ficam intactos.
+      const [edited] = addMarker(parent, 'castle', 100, 100)
+      const delta = { set: serializeWorldKeys(edited, changedWorldKeys(parent, edited)) }
+      const push = await post('/world', { delta, mapId: rootId, baseRev: 1, sessionId: session.id, clientId: 'tab-new' })
+      expect(await push.json()).toEqual({ ok: true, rev: 3, conflict: false, sessionId: session.id })
+      expect(session.world).toBe(child)
+      expect(session.worldOf(rootId)!.markers.length).toBe(edited.markers.length)
+      expect(await tab.nextFrame()).toMatchObject({ event: 'world', data: { mapId: rootId, baseRev: 1, rev: 3, worldJson: null } })
+
+      // Edição do agente chega às duas; a antiga não viu a do pai.
+      session.edit((w) => addMarker(w, 'city', 200, 100)[0])
+      expect(await tab.nextFrame()).toMatchObject({ data: { mapId: childId, baseRev: 2, rev: 4 } })
+      expect(await old.nextEvent()).toMatchObject({ mapId: childId, baseRev: 2, rev: 4 })
+
+      const got = await (await fetch(`${status.url}/world?mapId=${rootId}`, { headers })).json()
+      expect(got).toMatchObject({ rev: 3, mapId: rootId })
+      expect((await fetch(`${status.url}/world?mapId=map-nope`, { headers })).status).toBe(404)
+
+      // Aba antiga parada no pai não sobrescreve o filho.
+      const stale = await post('/world', { worldJson: serializeWorld(edited), baseRev: 4, sessionId: session.id })
+      expect(stale.status).toBe(409)
+      expect((await stale.json()).error).toContain('Recarregue')
+      const foreign = await post('/world', { worldJson: serializeWorld(edited), mapId: rootId, sessionId: 'other' })
+      expect(foreign.status).toBe(409)
+      expect((await foreign.json()).needFull).toBeUndefined()
+
+      // Entradas inválidas do navegador.
+      const worldJson = serializeWorld(child)
+      const bad = [
+        { mapId: '__proto__' },
+        { mapId: 'map-new', node: { parentId: 'constructor' } },
+        { mapId: 'map-new', node: { parentId: rootId, crop: { minX: 5, minY: 0, maxX: 1, maxY: 9 } } },
+        { mapId: 'map-new', node: { parentId: rootId, crop: { minX: '0', minY: 0, maxX: 1, maxY: 9 } } },
+      ]
+      for (const extra of bad) expect((await post('/world', { worldJson, ...extra })).status).toBe(400)
+      expect((await post('/world', { worldJson, mapId: 'map-new' })).status).toBe(404)
+
+      // Seleção do agente não conta para a aba que está em outro mapa.
+      expect((await post('/view', { clientId: 'tab-new', mapId: rootId, selection: null, layers: {} })).status).toBe(200)
+      expect(bridge.tabsOn(rootId)).toBe(1)
+      expect(bridge.tabsOn(childId)).toBe(1)
+      expect(bridge.sendView({ selection: { type: 'marker', id: 1 } })).toBe(1)
+      expect(bridge.getView('tab-new')!.selection).toBeNull()
+      expect((await tab.nextFrame()).data).toMatchObject({ mapId: childId })
+      await old.nextFrame()
+
+      expect((await post('/delete', { mapId: rootId })).status).toBe(400)
+      expect((await post('/delete', { mapId: 'map-nope' })).status).toBe(200)
+      expect((await post('/delete', { mapId: childId, clientId: 'tab-new' })).status).toBe(200)
+      expect(await tab.nextFrame()).toMatchObject({
+        event: 'tree',
+        data: { reason: 'browser_delete', source: 'browser', clientId: 'tab-new', agentMapId: rootId },
+      })
+      expect(await old.nextEvent()).toMatchObject({ mapId: rootId, replaced: true })
+      expect(session.worldOf(childId)).toBeUndefined()
+    } finally {
+      tab.close()
+      old.close()
     }
   })
 })

@@ -5,11 +5,12 @@ import { deriveHydrology } from './features'
 import { generate } from './generate'
 import { addLabel, addMarker, addRiver, addRoute, addState } from './items'
 import { getMesh, type Mesh } from './mesh'
+import { pointInShape, shapeCells } from './shape'
 import { clipPolylineToRect } from './polyline'
 import { findCorridorRiverLeg, findRiverCellPath } from './rivers'
 import { patchSettings } from './settings'
-import { clampSubmapCrop, computeSubmapLayout, createSubmap, resolveSubmapCrop, SubmapError } from './submap'
-import { LIMITS, parseWorld, serializeWorld, type SubmapRegion, type World } from './world'
+import { clampSubmapCrop, computeSubmapLayout, createSubmap, resolveSubmapArea, resolveSubmapCrop, SubmapError } from './submap'
+import { LIMITS, parseWorld, serializeWorld, SHAPE_LIMITS, type SubmapRegion, type World } from './world'
 
 const makeParent = (overrides?: Partial<Parameters<typeof generate>[0]>) =>
   generate({
@@ -582,5 +583,102 @@ describe('submap — hidrologia de borda e pincéis', () => {
     expect(Math.min(...avgX)).toBeLessThan(sub.width * 0.4)
     expect(Math.max(...avgX)).toBeGreaterThan(sub.width * 0.6)
     expect(parseWorld(serializeWorld(sub))).toEqual(sub)
+  })
+})
+
+describe('submap — forma livre e fronteiras de reino', () => {
+  const parent = makeParent()
+  const triangle = [150, 100, 700, 150, 400, 500]
+
+  const assertNothingOutside = (w: World) => {
+    const outline = w.params.region!.outline
+    const cells = shapeCells(w)!
+    for (const p of [...w.markers, ...w.labels]) expect(pointInShape(outline, p.x, p.y)).toBe(true)
+    for (const r of w.rivers) expect(r.cells.some((c) => cells[c] === 2)).toBe(true)
+    for (const s of w.states) {
+      expect(w.stateId.some((id, i) => id === s.id && cells[i] === 2)).toBe(true)
+      if (s.capital !== null) expect(w.markers.some((m) => m.id === s.capital)).toBe(true)
+    }
+    for (let i = 0; i < w.stateId.length; i++) if (!cells[i]) expect(w.stateId[i]).toBe(0)
+  }
+
+  it('não muda a seed de um submapa retangular', () => {
+    const sub = createSubmap(parent, { crop: { minX: 200, minY: 150, maxX: 700, maxY: 450 }, size: 'small' })
+    expect(sub.seed).toBe('submap-pai-sub-700144')
+    expect(sub.params.region!.outline).toBeUndefined()
+  })
+
+  it('forma livre: nada fora, locais gerados dentro, determinístico e com roundtrip', () => {
+    const opts = { polygon: triangle, size: 'small' as const, generateLocalPlaces: true }
+    const sub = createSubmap(parent, opts)
+    expect(sub.params.region!.outline).toHaveLength(1)
+    assertNothingOutside(sub)
+    expect(createSubmap(parent, opts)).toEqual(sub)
+    expect(parseWorld(serializeWorld(sub))).toEqual(sub)
+  })
+
+  it('o ajuste à costa refinada não tira nem põe marcadores na forma', () => {
+    let w = parent
+    const ids = new Map<number, boolean>()
+    for (let x = 120; x < 900; x += 12) {
+      for (const y of [296, 304]) {
+        const [next, sel] = addMarker(w, 'city', x, y)
+        w = next
+        ids.set(sel.id, y > 300)
+      }
+    }
+    const sub = createSubmap(w, { polygon: [100, 300, 920, 300, 920, 600, 100, 600], size: 'small' })
+    const kept = new Set(sub.markers.map((m) => m.id))
+    for (const [id, inside] of ids) expect(kept.has(id)).toBe(inside)
+  })
+
+  it('formas diferentes com o mesmo recorte têm seeds diferentes', () => {
+    const a = createSubmap(parent, { polygon: [100, 100, 500, 100, 500, 400], size: 'small' })
+    const b = createSubmap(parent, { polygon: [100, 100, 500, 400, 100, 400], size: 'small' })
+    expect([a.width, a.height]).toEqual([b.width, b.height])
+    expect(a.seed).not.toBe(b.seed)
+  })
+
+  it('followBorder mantém só o reino, inclusive em reino detalhado num mapa enorme', () => {
+    // Reino rendilhado: contorno com muito mais pontos que o limite do parser, para exercitar a dizimação.
+    const big = makeParent({ width: 3200, height: 2000, cellCount: 8000, kingdoms: 1 })
+    const lacy = { ...big, stateId: big.stateId.map((id, i) => (i % 4 ? id : 0)) }
+    for (const [p, size] of [[parent, 'small'], [lacy, 'huge']] as const) {
+      const target = p.states[0]
+      const sub = createSubmap(p, { kingdomId: target.id, followBorder: true, size })
+      expect(sub.settings.title).toBe(target.name)
+      expect(sub.states.map((s) => s.id)).toEqual([target.id])
+      assertNothingOutside(sub)
+      const points = sub.params.region!.outline![0].reduce((n, ring) => n + ring.length / 2, 0)
+      expect(points).toBeLessThanOrEqual(SHAPE_LIMITS.points)
+      expect(parseWorld(serializeWorld(sub))).toEqual(sub)
+    }
+  })
+
+  it('aninha camadas e omite a herdada que não corta o recorte', () => {
+    const first = createSubmap(parent, { polygon: triangle, size: 'small' })
+    const { width: w, height: h } = first
+    const nested = createSubmap(first, { polygon: [w * 0.2, h * 0.2, w * 0.8, h * 0.2, w * 0.5, h * 0.8], size: 'small' })
+    expect(nested.params.region!.outline).toHaveLength(2)
+    assertNothingOutside(nested)
+
+    const square = createSubmap(parent, { polygon: [100, 100, 600, 100, 600, 500, 100, 500], size: 'small' })
+    const inner = createSubmap(square, {
+      crop: { minX: square.width * 0.4, minY: square.height * 0.4, maxX: square.width * 0.6, maxY: square.height * 0.6 },
+      size: 'small',
+    })
+    expect(inner.params.region!.outline).toBeUndefined()
+  })
+
+  it('valida as opções de origem e rejeita forma sem área', () => {
+    const kingdomId = parent.states[0].id
+    const crop = { minX: 100, minY: 100, maxX: 400, maxY: 300 }
+    expect(() => resolveSubmapArea(parent, { polygon: triangle, crop })).toThrow(SubmapError)
+    expect(() => resolveSubmapArea(parent, { polygon: triangle, kingdomId })).toThrow(SubmapError)
+    expect(() => resolveSubmapArea(parent, { crop, followBorder: true })).toThrow(/followBorder/)
+    expect(() => resolveSubmapArea(parent, { polygon: [1, 1, 2, 2] })).toThrow(SubmapError)
+    expect(() => resolveSubmapArea(parent, { polygon: [1, 1, 2, 2, Number.NaN, 3] })).toThrow(SubmapError)
+    expect(() => resolveSubmapArea(parent, { polygon: [-1e307, -10, 500, -10, 500, 500] })).toThrow(SubmapError)
+    expect(() => createSubmap(parent, { polygon: [100, 100, 300, 300, 500, 500], size: 'small' })).toThrow(SubmapError)
   })
 })

@@ -6,6 +6,7 @@ import { getMesh, type Mesh } from './mesh'
 import { cultureForGeography, makeNamer, NAME_CULTURES, type NameCulture } from './names'
 import { rngFor } from './rng'
 import { inBox, overlayBoxes } from './settings'
+import { pointInShape, shapeCells } from './shape'
 import { POINT_DECIMALS, round, type Label, type Marker, type State, type World } from './world'
 
 /** Muted inks that read well on parchment; reused in order. */
@@ -35,12 +36,13 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
   const px = (i: number) => w.points[2 * i]
   const py = (i: number) => w.points[2 * i + 1]
   const dist = (a: number, b: number) => Math.hypot(px(a) - px(b), py(a) - py(b))
+  const inside = shapeCells(w) // submapa com forma: 2 = dentro, 1 = beirada, 0 = fora
   const land = (i: number) => !isWaterBiome(w.biome[i])
   const alt = (i: number) => relAltitude(w.elevation[i], w.seaLevel)
 
   // 1. Capitals in lowlands, spread out.
   const candidates: number[] = []
-  for (let i = 0; i < n; i++) if (land(i) && alt(i) < CAPITAL_MAX_ALT) candidates.push(i)
+  for (let i = 0; i < n; i++) if (land(i) && alt(i) < CAPITAL_MAX_ALT && (!inside || inside[i] === 2)) candidates.push(i)
   const capitals: number[] = []
   for (let k = 0; k < Math.min(count, candidates.length); k++) {
     const c = farthestCandidate(candidates, capitals, rng, dist)
@@ -63,7 +65,7 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
     done[i] = 1
     for (let e = mesh.nOff[i]; e < mesh.nOff[i + 1]; e++) {
       const j = mesh.nIdx[e]
-      if (done[j] || !land(j)) continue
+      if (done[j] || !land(j) || (inside && !inside[j])) continue
       const c = cost[i] + dist(i, j) * (1 + MOUNTAIN_COST * alt(j) ** 2)
       if (c < cost[j]) {
         cost[j] = c
@@ -79,7 +81,7 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
   const markers: Marker[] = [...keptMarkers]
   const labels: Label[] = [...keptLabels]
   const cellsOf: number[][] = capitals.map(() => [])
-  for (let i = 0; i < n; i++) if (stateId[i]) cellsOf[stateId[i] - 1].push(i)
+  for (let i = 0; i < n; i++) if (stateId[i] && (!inside || inside[i] === 2)) cellsOf[stateId[i] - 1].push(i)
   const spacing = Math.sqrt((w.width * w.height) / n) // average cell size
   const at = (i: number) => ({ x: round(px(i), POINT_DECIMALS), y: round(py(i), POINT_DECIMALS) })
   const overlays = overlayBoxes(w)
@@ -177,7 +179,8 @@ export function generateKingdoms(w: World, count: number, variant = 0): World {
       const upY = clamp(ly - shift, edgeMargin, w.height - edgeMargin)
       const downY = clamp(ly + shift, edgeMargin, w.height - edgeMargin)
       // Pick the direction that stays farther from overlays and inside the map.
-      ly = !inOverlay(lx, upY) && Math.abs(upY - capPos.y) >= Math.abs(downY - capPos.y) ? upY : downY
+      const shifted = !inOverlay(lx, upY) && Math.abs(upY - capPos.y) >= Math.abs(downY - capPos.y) ? upY : downY
+      if (pointInShape(w.params.region?.outline, lx, shifted)) ly = shifted
     }
     labels.push({
       id: nextId++,

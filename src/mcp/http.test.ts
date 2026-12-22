@@ -149,6 +149,17 @@ describe('hosted MCP over HTTP', () => {
     expect(otherSave.isError).toBe(true)
   }, 60_000)
 
+  it('caps the number of maps per session', async () => {
+    const { base } = await startApp({ maxMaps: 2 })
+    const { client } = await connect(base)
+    await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h-limit', kingdoms: 1 } })
+    const args = { crop: { minX: 100, minY: 100, maxX: 500, maxY: 350 }, size: 'small', detail: 0 }
+    expect((await client.callTool({ name: 'create_submap', arguments: args })).isError).toBeFalsy()
+    const over = await client.callTool({ name: 'create_submap', arguments: args })
+    expect(over.isError).toBe(true)
+    expect(JSON.stringify(over.content)).toContain('Limite de 2 mapas')
+  }, 30_000)
+
   it('limits sessions per IP and in total', async () => {
     const { base } = await startApp({ perIp: 2, maxSessions: 3 })
     expect(await rawInitialize(base, '203.0.113.1')).toBe(200)

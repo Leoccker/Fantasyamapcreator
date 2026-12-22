@@ -4,7 +4,7 @@ import type { Brush } from '../core/brush'
 import { removeItem, type Sel } from '../core/items'
 import type { CropRect } from '../core/kingdoms'
 import type { MeasurePoint } from '../core/measure'
-import type { World } from '../core/world'
+import type { SubmapShape, World } from '../core/world'
 import { createBrushOverlay } from '../render/brushOverlay'
 import type { Layers } from '../render/draw'
 import { createMeasureOverlay } from '../render/measureOverlay'
@@ -16,6 +16,7 @@ import { centerOn, decideSemanticZoom, HOME, screenToWorld, transform, zoomAt, t
 import { placeItem } from './gestures/place'
 import { createRiverDraft, type RiverDraft } from './gestures/river'
 import { createRouteDraft, type RouteDraft } from './gestures/route'
+import { createShapeDraft } from './gestures/shape'
 import { startSelect } from './gestures/select'
 import { startStroke } from './gestures/stroke'
 import { cursorForSubmapHandle, hitSubmapHandle, startSubmap, type SubmapHandle } from './gestures/submap'
@@ -28,6 +29,8 @@ export type ViewCommand = 'in' | 'out' | 'home'
 /** A request to center the view on a map point; a new `n` triggers it even for the same point. */
 export type Focus = { x: number; y: number; n: number }
 export type RouteCommand = { type: 'finish' | 'cancel'; n: number }
+/** Como a ferramenta Submapa escolhe a região. */
+export type SubmapMode = 'rect' | 'free' | 'kingdom'
 
 export interface MapInteractionOptions {
   world: World
@@ -54,8 +57,13 @@ export interface MapInteractionOptions {
   riverCommand?: RouteCommand | null
   /** Botão direito com Selecionar ou Navegar: pede o menu "adicionar aqui" (ponto no mapa + posição na tela); null fecha. */
   onAddMenu?(at: AddMenuAt | null): void
-  /** Retângulo de recorte atual da ferramenta Submapa. */
+  submapMode?: SubmapMode
+  /** Retângulo de recorte atual da ferramenta Submapa (nos modos de forma, o que a envolve). */
   submapRect?: CropRect | null
+  /** Forma fechada a destacar, em coordenadas do mapa. */
+  submapShape?: SubmapShape | null
+  /** Forma livre concluída (null: descartada). */
+  onSubmapPolygon?(polygon: number[] | null): void
   /** Chamado ao concluir ou limpar o retângulo de recorte da ferramenta Submapa. */
   onSubmapRect?(rect: CropRect | null): void
   /** Chamado ao pressionar Enter com a ferramenta Submapa e um recorte ativo. */
@@ -103,6 +111,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
   const lastRouteCount = useRef(0)
   const riverDraftRef = useRef<RiverDraft | null>(null)
   const lastRiverCount = useRef(0)
+  const cancelSubmapRef = useRef<() => void>(() => {})
   const submapPreviewRef = useRef<{ rect: CropRect | null; activeHandle: SubmapHandle | null }>({ rect: null, activeHandle: null })
 
   const syncSubmapOverlay = useCallback(
@@ -114,6 +123,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else {
         submapOverlay.setState({
           rect,
+          shape: live.current.submapShape ?? undefined,
           widthKm: (rect.maxX - rect.minX) * w.settings.kmPerUnit,
           heightKm: (rect.maxY - rect.minY) * w.settings.kmPerUnit,
           activeHandle,
@@ -205,12 +215,17 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
   useEffect(() => rendererRef.current?.addOverlay(riverOverlay.overlay), [rendererRef, riverOverlay])
   useEffect(() => rendererRef.current?.addOverlay(submapOverlay.overlay), [rendererRef, submapOverlay])
 
+  // Descarta o desenho em andamento ao trocar ferramenta, modo ou mapa; antes do efeito abaixo, que redesenha o overlay.
+  useEffect(() => {
+    cancelSubmapRef.current()
+  }, [opts.tool, opts.submapMode, opts.world.points])
+
   // Sincroniza o overlay do submapa quando a ferramenta, o recorte ou a escala mudam.
   useEffect(() => {
     const rect = opts.tool === 'submap' ? (opts.submapRect ?? null) : null
     syncSubmapOverlay(rect, rect ? submapPreviewRef.current.activeHandle : null)
     rendererRef.current?.draw(view.current)
-  }, [opts.tool, opts.submapRect, opts.world.width, opts.world.height, opts.world.settings.kmPerUnit, syncSubmapOverlay, rendererRef])
+  }, [opts.tool, opts.submapRect, opts.submapShape, opts.world.points, opts.world.width, opts.world.height, opts.world.settings.kmPerUnit, syncSubmapOverlay, rendererRef])
 
   // Limpa o rascunho de rota ao trocar de ferramenta, tipo de rota ou mapa.
   useEffect(() => {
@@ -319,6 +334,16 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     })
     riverDraftRef.current = riverDraft
 
+    const shapeDraft = createShapeDraft(
+      env,
+      (draft) => {
+        submapOverlay.setDraft(draft)
+        redraw()
+      },
+      (polygon) => live.current.onSubmapPolygon?.(polygon),
+    )
+    const submapMode = () => live.current.submapMode ?? 'rect'
+
     /** Updates the brush circle and mouse cursor for the current state, then repaints. */
     const refresh = (e: PointerEvent | null) => {
       const def = toolDef(live.current.tool)
@@ -336,6 +361,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       }
       if (pan) canvas.style.cursor = 'grabbing'
       else if (panning) canvas.style.cursor = 'grab'
+      else if (def.kind === 'submap' && submapMode() !== 'rect') canvas.style.cursor = submapMode() === 'free' ? 'crosshair' : 'default'
       else if (def.kind === 'submap') {
         if (gesture) {
           canvas.style.cursor = cursorForSubmapHandle(submapPreviewRef.current.activeHandle)
@@ -355,6 +381,11 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       gesture?.end(commit)
       gesture = null
       syncInteracting()
+    }
+
+    cancelSubmapRef.current = () => {
+      if (toolDef(live.current.tool).kind === 'submap' && gesture) endGesture(false)
+      shapeDraft.cancel()
     }
 
     const startMeasure = (x: number, y: number): Gesture => {
@@ -411,6 +442,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         riverDraft.cancel()
         return
       } else if (def.kind === 'submap' && e.button === 2 && !space) {
+        shapeDraft.cancel()
         syncSubmapOverlay(null, null)
         live.current.onSubmapRect?.(null)
         redraw()
@@ -427,7 +459,10 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         } else if (def.kind === 'river') {
           const { px, py } = local(e)
           riverDraft.click(x, y, px, py)
-        } else if (def.kind === 'submap') {
+        } else if (def.kind === 'submap' && submapMode() === 'free') {
+          // O primeiro ponto precisa estar na folha; os demais podem sair (o recorte é preso ao mapa).
+          if (shapeDraft.hasPoints() || onSheet(x, y)) gesture = shapeDraft.start(x, y)
+        } else if (def.kind === 'submap' && submapMode() === 'rect') {
           const curRect = live.current.submapRect ?? null
           const onHandle = curRect ? hitSubmapHandle(curRect, x, y, 8 * env.worldPerPx()) !== null : false
           if (onSheet(x, y) || onHandle) {
@@ -447,8 +482,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
               },
             )
           }
-        }
-        else if (def.kind === 'place' && onSheet(x, y)) placeItem(env, def.place, x, y)
+        } else if (def.kind === 'place' && onSheet(x, y)) placeItem(env, def.place, x, y)
         if (!gesture) return refresh(e) // a click with nothing to drag
       } else return
       button = e.button
@@ -472,6 +506,8 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       } else if (toolDef(live.current.tool).kind === 'river') {
         const [x, y] = toWorld(e)
         riverDraft.hover(x, y)
+      } else if (toolDef(live.current.tool).kind === 'submap') {
+        shapeDraft.hover(...toWorld(e))
       }
       refresh(e)
     }
@@ -491,6 +527,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       }
       if (toolDef(live.current.tool).kind === 'route') routeDraft.leave()
       if (toolDef(live.current.tool).kind === 'river') riverDraft.leave()
+      shapeDraft.leave()
       refresh(null)
     }
 
@@ -522,9 +559,14 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
         if (tool === 'route') routeDraft.cancel()
         if (tool === 'river') riverDraft.cancel()
         if (tool === 'submap') {
+          shapeDraft.cancel()
           syncSubmapOverlay(null, null)
           live.current.onSubmapRect?.(null)
         }
+      } else if (e.key === 'Enter' && tool === 'submap' && shapeDraft.hasPoints()) {
+        shapeDraft.finish()
+      } else if (e.key === 'Backspace' && tool === 'submap' && shapeDraft.hasPoints()) {
+        shapeDraft.popPoint()
       } else if (e.key === 'Enter' && tool === 'submap' && live.current.submapRect) {
         live.current.onConfirmSubmap?.()
       } else if (e.key === 'Enter' && tool === 'route' && routeDraft.hasPoints()) {
@@ -569,6 +611,8 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       routeDraftRef.current = null
       riverDraft.cancel()
       riverDraftRef.current = null
+      shapeDraft.cancel()
+      cancelSubmapRef.current = () => {}
     }
   }, [canvasRef, rendererRef, brushOverlay, routeOverlay, riverOverlay, submapOverlay, syncMeasure, syncSubmapOverlay, zoomBy, step])
 

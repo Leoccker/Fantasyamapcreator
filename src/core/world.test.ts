@@ -442,6 +442,15 @@ describe('formato v11 (temas visuais)', () => {
       },
     }
     expect(parseWorld(serializeWorld(withRegion))).toEqual(withRegion)
+
+    const shaped = {
+      ...withRegion,
+      params: {
+        ...withRegion.params,
+        region: { ...withRegion.params.region, outline: [[[-5, 0, 100.25, 0, 50, 90]], [[0, 0, 80, 0, 80, 80]]] },
+      },
+    }
+    expect(parseWorld(serializeWorld(shaped))).toEqual(shaped)
   })
 
   const badRegion: [string, (r: any) => void][] = [
@@ -459,6 +468,13 @@ describe('formato v11 (temas visuais)', () => {
     ['lakeEdges level fora de 0..1', (r) => (r.lakeEdges = [{ side: 's', from: 0.1, to: 0.4, level: 1.5 }])],
     ['oceanEdges acima do limite', (r) => (r.oceanEdges = Array.from({ length: 513 }, () => ({ side: 'n', from: 0, to: 0.5 })))],
     ['oceanEdges ausente', (r) => delete r.oceanEdges],
+    ['outline vazio', (r) => (r.outline = [])],
+    ['outline com camadas demais', (r) => (r.outline = Array.from({ length: 9 }, () => [[0, 0, 1, 0, 0, 1]]))],
+    ['outline com camada sem anel', (r) => (r.outline = [[]])],
+    ['outline com anel ímpar', (r) => (r.outline = [[[0, 0, 1, 0, 0, 1, 2]]])],
+    ['outline com menos de 3 pontos', (r) => (r.outline = [[[0, 0, 1, 0]]])],
+    ['outline com valor inválido', (r) => (r.outline = [[[0, 0, 1, 0, 0, null]]])],
+    ['outline acima do limite de pontos', (r) => (r.outline = [[Array(8002).fill(0)]])],
   ]
   it.each(badRegion)('v11 rejeita params.region inválido (%s)', (_, spoil) => {
     const o = JSON.parse(serializeWorld(baseWorld))

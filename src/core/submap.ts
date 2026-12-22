@@ -14,6 +14,8 @@ import { findCorridorRiverLeg, findRiverLeg, resolveCoastalWaterCell, riverPolyl
 import { rngFor } from './rng'
 import { niceKm } from './scale'
 import { SETTINGS_LIMITS } from './settings'
+import { pointInShape, shapeCells } from './shape'
+import { childOutline, fitShape, kingdomShape, pruneToShape } from './submapShape'
 import {
   ELEVATION_DECIMALS,
   LIMITS,
@@ -32,6 +34,7 @@ import {
   type Route,
   type State,
   type SubmapRegion,
+  type SubmapShape,
   type World,
   type WorldTemplate,
 } from './world'
@@ -43,6 +46,10 @@ export class SubmapError extends Error {
 export interface SubmapOptions {
   crop?: CropRect
   kingdomId?: number
+  /** Forma livre: vértices planos [x0, y0, ...] em coordenadas do pai; fecha sozinho. */
+  polygon?: readonly number[]
+  /** Só com `kingdomId`: contorna as fronteiras do reino em vez de recortar um retângulo. */
+  followBorder?: boolean
   margin?: number
   size?: SizeId
   /** Intensidade de refinamento costeiro e micro-relevo em 0..1 (padrão: 0.65). 0 = interpolação fiel ao pai sem warp. */
@@ -79,30 +86,66 @@ export function clampSubmapCrop(parent: Pick<World, 'width' | 'height'>, crop: C
   )
 }
 
-/** Resolve o recorte a partir de `crop` ou `kingdomId` (mutuamente exclusivos). */
-export function resolveSubmapCrop(parent: World, opts: Pick<SubmapOptions, 'crop' | 'kingdomId' | 'margin'>): CropRect {
-  if (opts.crop !== undefined && opts.kingdomId !== undefined) {
-    throw new SubmapError('Informe apenas crop ou kingdomId, não ambos ao mesmo tempo.')
+/** Bem além de qualquer folha; valores maiores estourariam na escala e gerariam um JSON inválido. */
+const MAX_POLYGON_COORD = 1e7
+
+export type SubmapSource = Pick<SubmapOptions, 'crop' | 'kingdomId' | 'polygon' | 'followBorder' | 'margin'>
+
+/**
+ * Resolve o recorte (e a forma, em coordenadas do pai) a partir de `crop`, `kingdomId` ou `polygon`
+ * (mutuamente exclusivos).
+ */
+export function resolveSubmapArea(parent: World, opts: SubmapSource): { crop: CropRect; shape?: SubmapShape } {
+  const sources = [opts.crop, opts.kingdomId, opts.polygon].filter((v) => v !== undefined).length
+  if (sources > 1) {
+    throw new SubmapError('Informe apenas crop ou kingdomId, não ambos ao mesmo tempo (polygon também é exclusivo).')
   }
-  if (opts.crop === undefined && opts.kingdomId === undefined) {
-    throw new SubmapError('Informe crop ou kingdomId para gerar um submapa.')
+  if (sources === 0) {
+    throw new SubmapError('Informe crop ou kingdomId (ou polygon) para gerar um submapa.')
+  }
+  if (opts.followBorder && opts.kingdomId === undefined) {
+    throw new SubmapError('followBorder só vale junto de kingdomId.')
   }
   if (opts.margin !== undefined && (!Number.isFinite(opts.margin) || opts.margin < 0)) {
     throw new SubmapError('Margem inválida: use um número finito maior ou igual a 0.')
   }
 
-  let rect: CropRect
+  let rect = opts.crop
+  let shape: SubmapShape | undefined
   if (opts.kingdomId !== undefined) {
     try {
+      // Também valida o reino e o território quando só o contorno interessa.
       rect = kingdomBounds(parent, opts.kingdomId, opts.margin ?? 0.1)
     } catch (err) {
       throw new SubmapError(err instanceof Error ? err.message : 'Reino inválido para submapa.')
     }
-  } else {
-    rect = opts.crop!
+    if (opts.followBorder) shape = kingdomShape(parent, opts.kingdomId)
+  } else if (opts.polygon !== undefined) {
+    const p = opts.polygon
+    if (p.length < 6 || p.length % 2 !== 0 || !p.every((v) => Math.abs(v) <= MAX_POLYGON_COORD)) {
+      throw new SubmapError('Forma inválida: informe ao menos 3 vértices x,y com coordenadas válidas.')
+    }
+    shape = fitShape([[...p]])
   }
-  return clampSubmapCrop(parent, rect)
+
+  // Os vértices não são presos ao mapa (entortaria as arestas); só o recorte é.
+  if (shape) {
+    let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const ring of shape) {
+      for (let i = 0; i < ring.length; i += 2) {
+        minX = Math.min(minX, ring[i])
+        maxX = Math.max(maxX, ring[i])
+        minY = Math.min(minY, ring[i + 1])
+        maxY = Math.max(maxY, ring[i + 1])
+      }
+    }
+    const pad = (opts.margin ?? 0.05) * Math.max(maxX - minX, maxY - minY)
+    rect = { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }
+  }
+  return { crop: clampSubmapCrop(parent, rect!), ...(shape ? { shape } : {}) }
 }
+
+export const resolveSubmapCrop = (parent: World, opts: SubmapSource): CropRect => resolveSubmapArea(parent, opts).crop
 
 /** Calcula dimensões, contagem de células e escala física do submapa preservando a proporção do recorte. */
 export function computeSubmapLayout(parent: World, crop: CropRect, size: SizeId = 'medium'): SubmapLayout {
@@ -143,14 +186,16 @@ function hash6(input: string): string {
   return (h >>> 0).toString(16).padStart(8, '0').slice(0, 6)
 }
 
-function makeSubmapSeed(parent: World, crop: CropRect, size: SizeId, detail: number, explicit?: string): string {
+function makeSubmapSeed(parent: World, crop: CropRect, size: SizeId, detail: number, explicit?: string, shape?: SubmapShape): string {
   if (explicit !== undefined) {
     const trimmed = explicit.trim().slice(0, 200)
     if (trimmed.length > 0) return trimmed
   }
   const base = parent.seed.replace(/-sub-[0-9a-f]{6}$/i, '').slice(0, 189) || 'submap'
   const sig = `${parent.seed}|${round(crop.minX, 2)}|${round(crop.minY, 2)}|${round(crop.maxX, 2)}|${round(crop.maxY, 2)}|${size}|${round(detail, 3)}`
-  return `${base}-sub-${hash6(sig)}`
+  // A forma só entra quando existe, para não mudar as seeds dos submapas retangulares.
+  const shapeSig = shape ? `|${JSON.stringify(shape.map((ring) => ring.map((v) => round(v, 2))))}` : ''
+  return `${base}-sub-${hash6(sig + shapeSig)}`
 }
 
 interface VertTriIndex {
@@ -578,6 +623,7 @@ function transferMarkersAndLabels(
   layout: SubmapLayout,
   toChildX: (px: number) => number,
   toChildY: (py: number) => number,
+  outline: SubmapShape[] | undefined,
 ): { markers: Marker[]; labels: Label[]; keptMarkerIds: Set<number>; nextId: number; bumpId: (id: number) => void } {
   const { crop } = layout
   const markers: Marker[] = []
@@ -587,8 +633,17 @@ function transferMarkersAndLabels(
     if (id >= nextId) nextId = id + 1
   }
 
+  const place = (x: number, y: number) => ({
+    x: round(clamp(x, 0, layout.width), POINT_DECIMALS),
+    y: round(clamp(y, 0, layout.height), POINT_DECIMALS),
+  })
+  const inShape = (p: { x: number; y: number }) => pointInShape(outline, p.x, p.y)
+
   for (const m of parent.markers) {
     if (m.x < crop.minX || m.x > crop.maxX || m.y < crop.minY || m.y > crop.maxY) continue
+    // Quem decide se o marcador está na forma é a posição original, não a ajustada à costa refinada.
+    const original = place(toChildX(m.x), toChildY(m.y))
+    if (!inShape(original)) continue
     const pc = parentMesh.delaunay.find(m.x, m.y)
     const parentLand = !isWaterBiome(parent.biome[pc])
     let cx = clamp(toChildX(m.x), 0, layout.width)
@@ -615,11 +670,8 @@ function transferMarkersAndLabels(
       }
     }
 
-    markers.push({
-      ...m,
-      x: round(clamp(cx, 0, layout.width), POINT_DECIMALS),
-      y: round(clamp(cy, 0, layout.height), POINT_DECIMALS),
-    })
+    const snapped = place(cx, cy)
+    markers.push({ ...m, ...(inShape(snapped) ? snapped : original) })
     keptMarkerIds.add(m.id)
     bumpId(m.id)
   }
@@ -985,11 +1037,11 @@ function traceSubmapTributaries(
 
 /** Gera um submapa regional completo e determinístico a partir de `parent`. */
 export function createSubmap(parent: World, options: SubmapOptions): World {
-  const crop = resolveSubmapCrop(parent, options)
+  const { crop, shape } = resolveSubmapArea(parent, options)
   const size: SizeId = options.size ?? 'medium'
   const detail = clamp01(options.detail ?? 0.65)
   const layout = computeSubmapLayout(parent, crop, size)
-  const seed = makeSubmapSeed(parent, crop, size, detail, options.seed)
+  const seed = makeSubmapSeed(parent, crop, size, detail, options.seed, shape)
 
   const cropW = crop.maxX - crop.minX
   const cropH = crop.maxY - crop.minY
@@ -1025,6 +1077,13 @@ export function createSubmap(parent: World, options: SubmapOptions): World {
 
   // 3. Região recursiva e relevo refinado.
   const region = composeSubmapRegion(parent, parentMesh, parentBasins, crop, parentSpacing, childSpacingInParent)
+  try {
+    const outline = childOutline(parent, crop, shape, toChildX, toChildY)
+    if (outline?.some((layer) => !layer.length)) throw new Error('A forma não cobre nenhuma área do mapa.')
+    if (outline) region.outline = outline
+  } catch (err) {
+    throw new SubmapError(err instanceof Error ? err.message : 'Forma de recorte inválida.')
+  }
   const { childElevation, parentSample } = refineTerrain(
     parent,
     parentMesh,
@@ -1089,9 +1148,10 @@ export function createSubmap(parent: World, options: SubmapOptions): World {
     layout,
     toChildX,
     toChildY,
+    region.outline,
   )
   const states: State[] = parent.states
-    .filter((s) => presentStates.has(s.id))
+    .filter((s) => presentStates.has(s.id) || (options.followBorder === true && s.id === options.kingdomId))
     .map((s) => ({
       ...s,
       capital: s.capital !== null && keptMarkerIds.has(s.capital) ? s.capital : null,
@@ -1187,6 +1247,10 @@ export function createSubmap(parent: World, options: SubmapOptions): World {
       theme: parent.settings.theme,
     },
   }
+
+  const inside = shapeCells(world)
+  if (inside && !inside.includes(2)) throw new SubmapError('A forma não cobre nenhuma área do mapa.')
+  world = pruneToShape(world, options.followBorder ? options.kingdomId : undefined)
 
   if (options.generateLocalPlaces) {
     world = generatePlaces(world, {

@@ -11,6 +11,7 @@ import { applyTheme, pal } from './palette'
 import { makePath } from './path'
 import { drawPlaces, haloText, type PlacesState } from './places'
 import { drawRoutes } from './routes'
+import { clipToShape } from './shape'
 
 export interface DecorState extends PlacesState {
   /** Frame margin in map units (see view.framePad). */
@@ -23,9 +24,15 @@ const BACKDROP_ALPHA = 0.8 // paper behind the scale bar and compass, so they re
 
 export function drawMapContent(ctx: CanvasRenderingContext2D, w: World, o: DecorState): void {
   applyTheme(w.settings.theme)
+  const shaped = !!w.params.region?.outline
+  if (shaped) {
+    ctx.save()
+    clipToShape(ctx, w)
+  }
   if (o.layers.rivers && o.selection?.type === 'river') drawSelectedRiver(ctx, w, o.selection.id)
   drawRoutes(ctx, w, o.layers, o.selection)
   if (o.layers.grid) drawGrid(ctx, w)
+  if (shaped) ctx.restore() // markers and names are not cut
   drawPlaces(ctx, w, o)
 }
 

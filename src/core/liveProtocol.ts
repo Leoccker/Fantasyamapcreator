@@ -1,6 +1,7 @@
 // Shared types and pure helpers for live synchronization between the MCP server and the browser editor.
 // Runs in both Node and browser with zero platform-specific imports.
 import type { Sel } from './items'
+import type { CropRect } from './kingdoms'
 import type { GenParams, SubmapRegion, World } from './world'
 
 const WORLD_KEY_MAP = {
@@ -48,6 +49,29 @@ export type LiveHighlight =
   | { kind: 'stroke'; points: { x: number; y: number }[]; radius: number; label?: string }
   | { kind: 'area'; x: number; y: number; radius: number; label?: string }
 
+/** Um mapa da árvore de submapas do servidor. */
+export interface LiveMapInfo {
+  id: string
+  parentId: string | null
+  crop?: CropRect
+  /** Revisão global da última mudança de conteúdo deste mapa. */
+  rev: number
+}
+
+/** SSE `event: tree`. */
+export interface LiveTreeEvent {
+  sessionId: string
+  /** Global revision when emitted. */
+  rev: number
+  agentMapId: string | null
+  /** Parents first; [] = empty server. */
+  maps: LiveMapInfo[]
+  source: 'mcp' | 'browser'
+  clientId?: string
+  /** 'sync' on connect. */
+  reason: string
+}
+
 export interface LiveWorldEvent {
   rev: number
   baseRev?: number | null
@@ -59,6 +83,7 @@ export interface LiveWorldEvent {
   worldJson: string | null
   delta?: WorldDelta
   highlights?: LiveHighlight[]
+  mapId?: string
 }
 
 export interface LivePushRequest {
@@ -68,6 +93,9 @@ export interface LivePushRequest {
   baseRev?: number
   clientId?: string
   reason?: string
+  mapId?: string
+  /** Where to insert a map the server does not know yet; parentId null = new root. */
+  node?: { parentId: string | null; crop?: CropRect }
 }
 
 export interface LivePushResponse {
@@ -90,6 +118,7 @@ export interface LiveHealthResponse {
 export interface LiveViewState {
   selection: Sel | null
   layers: Record<string, boolean>
+  mapId?: string
 }
 
 export interface LiveViewPush extends LiveViewState {
@@ -109,6 +138,7 @@ export interface LiveViewEvent {
   targetClientId?: string
   selection?: Sel | null
   layers?: Record<string, boolean>
+  mapId?: string
 }
 
 function typedEqual(a: Float32Array | Uint8Array | Uint16Array, b: Float32Array | Uint8Array | Uint16Array): boolean {
@@ -169,6 +199,7 @@ function regionEqual(a: SubmapRegion | undefined, b: SubmapRegion | undefined): 
   if (!numArrayEqual(a.borderDist, b.borderDist)) return false
   if (!listEqual(a.oceanEdges, b.oceanEdges)) return false
   if (!listEqual(a.lakeEdges, b.lakeEdges)) return false
+  if (JSON.stringify(a.outline) !== JSON.stringify(b.outline)) return false
   return true
 }
 
@@ -269,6 +300,8 @@ const REASON_LABELS: Record<string, string> = {
   manage_icons: 'IA atualizou os ícones personalizados.',
   update_settings: 'IA alterou configurações do mapa.',
   create_submap: 'IA gerou um submapa regional.',
+  open_submap: 'IA abriu um submapa.',
+  delete_submap: 'IA excluiu um submapa.',
   generate_city: 'IA gerou um mapa de cidade.',
   'edit_city:patch_city': 'IA atualizou os parâmetros da cidade.',
   'edit_city:add_iconic': 'IA adicionou um prédio icônico à cidade.',
@@ -286,8 +319,7 @@ const REASON_LABELS: Record<string, string> = {
   browser_redo: 'Alteração refeita no navegador.',
   browser_replace: 'Novo mapa sincronizado com outra aba.',
   browser_submap: 'Submapa regional gerado.',
-  browser_return_parent: 'Retornou ao mapa pai.',
-  browser_enter_child: 'Retornou ao submapa.',
+  browser_delete: 'Submapa excluído em outra aba.',
   browser_sync: 'Mapa sincronizado com o navegador.',
   browser_keep: 'Alterações locais mantidas no navegador.',
   resync: 'Mapa ressincronizado com o servidor MCP.',

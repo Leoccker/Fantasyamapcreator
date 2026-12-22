@@ -19,7 +19,7 @@ export function registerImportSvg({ server, session, workdir, remote }: ToolCont
       title: 'Importar contorno SVG',
       description:
         `Gera um novo mapa usando um desenho SVG (${remote ? '`svg` inline' : 'via `filePath` ou `svg` inline'}) como silhueta de terra. ` +
-        'Preserva `settings` e `icons` do mapa ativo (se houver). ' +
+        'Preserva `settings` e `icons` do mapa ativo (se houver) e descarta os submapas. ' +
         'Nota: `template`, `climate` e `waterPct` não se aplicam porque a costa e proporção de mar vêm do desenho. ' +
         `Biomas de terra válidos: ${LAND_BIOME_KEYS.join(', ')}.`,
       inputSchema: {

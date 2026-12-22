@@ -11,6 +11,8 @@ function mockCtx(scale = 2) {
     rect: () => calls.push('rect'),
     moveTo: () => calls.push('moveTo'),
     lineTo: () => calls.push('lineTo'),
+    closePath: () => calls.push('closePath'),
+    arc: () => calls.push('arc'),
     setLineDash: () => calls.push('setLineDash'),
     fill: (rule?: string) => calls.push(`fill:${rule ?? 'nonzero'}`),
     stroke: () => calls.push('stroke'),
@@ -72,5 +74,28 @@ describe('createSubmapOverlay', () => {
 
     expect(calls).not.toContain('fill:evenodd')
     expect(calls).toContain('text:1,5 km × 0,75 km')
+  })
+
+  it('forma fechada: preenchimento nonzero e badge, sem máscara nem alças', () => {
+    const ov = createSubmapOverlay()
+    const { ctx, calls } = mockCtx()
+    ov.setState({ rect: { minX: 10, minY: 10, maxX: 100, maxY: 90 }, shape: [[10, 10, 100, 10, 50, 90]], widthKm: 90, heightKm: 80, worldWidth: 1000, worldHeight: 625 })
+    ov.overlay(ctx, { x: 0, y: 0, zoom: 1 })
+    expect(calls).toContain('fill:nonzero')
+    expect(calls).not.toContain('fill:evenodd')
+    expect(calls.filter((c) => c === 'strokeRect')).toHaveLength(1) // só o badge
+  })
+
+  it('desenha o rascunho com uma âncora por vértice clicado, mesmo sem estado fechado', () => {
+    const ov = createSubmapOverlay()
+    const { ctx, calls } = mockCtx()
+    ov.setDraft({ points: [10, 10, 100, 10], anchors: [{ x: 10, y: 10 }, { x: 100, y: 10 }], cursor: [50, 50] })
+    ov.overlay(ctx, { x: 0, y: 0, zoom: 1 })
+    expect(calls.filter((c) => c === 'arc')).toHaveLength(2)
+
+    calls.length = 0
+    ov.setDraft(null)
+    ov.overlay(ctx, { x: 0, y: 0, zoom: 1 })
+    expect(calls).toHaveLength(0)
   })
 })

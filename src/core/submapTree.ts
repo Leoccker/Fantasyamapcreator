@@ -20,8 +20,8 @@ export interface MapTreeNode {
 export interface SubmapTree {
   rootId: string
   activeId: string
+  /** `Object.values(nodes)` está sempre com os pais antes dos filhos (ids não numéricos, ordem de inserção). */
   nodes: Record<string, MapTreeNode>
-  nextSeq: number
 }
 
 export interface ActiveNodeSnapshot {
@@ -34,6 +34,15 @@ export interface NewChildSubmap {
   world: World
   crop?: CropRect
   label?: string
+  /** Padrões: id novo, sem edições, histórico vazio. */
+  id?: string
+  edited?: boolean
+  history?: History<World>
+}
+
+/** Id de mapa aleatório: servidor e aba criam nós sem coordenação, então um contador colidiria. */
+export function newMapId(): string {
+  return `map-${Math.random().toString(36).slice(2, 10)}`
 }
 
 /** Rótulo de exibição de um mapa: título definido pelo usuário ou fallback para a seed. */
@@ -42,12 +51,10 @@ export function worldLabel(w: World): string {
 }
 
 /** Cria uma árvore com um único nó raiz ativo. */
-export function createSubmapTree(world: World, edited: boolean, history: History<World>): SubmapTree {
-  const rootId = 'map-0'
+export function createSubmapTree(world: World, edited: boolean, history: History<World>, rootId = newMapId()): SubmapTree {
   return {
     rootId,
     activeId: rootId,
-    nextSeq: 1,
     nodes: {
       [rootId]: {
         id: rootId,
@@ -85,41 +92,53 @@ export function syncActiveNode(tree: SubmapTree, snap: ActiveNodeSnapshot): Subm
   }
 }
 
-/**
- * Salva `snap` no nó ativo, cria um novo filho preservando todos os irmãos existentes em `childIds`,
- * inicializa `history` limpo e `edited = false`, e ativa o novo filho.
- */
-export function addChildSubmap(tree: SubmapTree, snap: ActiveNodeSnapshot, child: NewChildSubmap): SubmapTree {
-  const parent = tree.nodes[tree.activeId]
-  const childId = `map-${tree.nextSeq}`
-  const label = child.label?.trim() || worldLabel(child.world)
-  const newNode: MapTreeNode = {
-    id: childId,
-    label,
+/** Insere um filho em `parentId` sem mudar `activeId`. Lança se o pai não existe ou o id se repete. */
+export function insertChild(tree: SubmapTree, parentId: string, child: NewChildSubmap): SubmapTree {
+  const has = (id: string) => Object.prototype.hasOwnProperty.call(tree.nodes, id)
+  if (!has(parentId)) throw new Error(`Mapa pai inexistente: ${parentId}`)
+  const id = child.id ?? newMapId()
+  if (has(id)) throw new Error(`Id de mapa repetido: ${id}`)
+  const parent = tree.nodes[parentId]
+  const node: MapTreeNode = {
+    id,
+    label: child.label?.trim() || worldLabel(child.world),
     world: child.world,
-    history: createHistory<World>(),
-    edited: false,
+    history: child.history ?? createHistory<World>(),
+    edited: child.edited ?? false,
     ...(child.crop ? { crop: { ...child.crop } } : {}),
-    parentId: parent.id,
+    parentId,
     childIds: [],
   }
   return {
-    rootId: tree.rootId,
-    activeId: childId,
-    nextSeq: tree.nextSeq + 1,
+    ...tree,
     nodes: {
       ...tree.nodes,
-      [parent.id]: {
-        ...parent,
-        label: worldLabel(snap.world),
-        world: snap.world,
-        edited: snap.edited,
-        history: snap.history,
-        childIds: [...parent.childIds, childId],
-      },
-      [childId]: newNode,
+      [parentId]: { ...parent, childIds: [...parent.childIds, id] },
+      [id]: node,
     },
   }
+}
+
+/** Troca o `world` (e o rótulo) do nó `id`; `edited` só muda se informado. Ignora id desconhecido. */
+export function setNodeWorld(tree: SubmapTree, id: string, world: World, edited?: boolean): SubmapTree {
+  if (!Object.prototype.hasOwnProperty.call(tree.nodes, id)) return tree
+  const node = tree.nodes[id]
+  return {
+    ...tree,
+    nodes: {
+      ...tree.nodes,
+      [id]: { ...node, world, label: worldLabel(world), edited: edited ?? node.edited },
+    },
+  }
+}
+
+/**
+ * Salva `snap` no nó ativo, cria um novo filho preservando todos os irmãos existentes em `childIds`
+ * e ativa o novo filho.
+ */
+export function addChildSubmap(tree: SubmapTree, snap: ActiveNodeSnapshot, child: NewChildSubmap): SubmapTree {
+  const id = child.id ?? newMapId()
+  return { ...insertChild(syncActiveNode(tree, snap), tree.activeId, { ...child, id }), activeId: id }
 }
 
 /** Salva `snap` no nó ativo e troca `activeId` para `targetId` (se existir). */
@@ -239,112 +258,4 @@ export function hasEditedInSubtree(tree: SubmapTree, nodeId: string): boolean {
 /** Identidade leve de um mundo: compara seed, dimensões e contagem de células. */
 export function matchesWorldIdentity(a: World, b: World): boolean {
   return a.seed === b.seed && a.width === b.width && a.height === b.height && a.points.length === b.points.length
-}
-
-/** Procura um filho direto do nó indicado (ou do ativo) com a mesma identidade de `world`. */
-export function findMatchingChild(tree: SubmapTree, world: World, parentId?: string): MapTreeNode | undefined {
-  return childrenOf(tree, parentId).find((child) => matchesWorldIdentity(child.world, world))
-}
-
-/** Procura o ancestral mais próximo do nó indicado (ou do ativo) com a mesma identidade de `world`. */
-export function findMatchingParent(tree: SubmapTree, world: World, nodeId?: string): MapTreeNode | undefined {
-  return ancestorsOf(tree, nodeId).find((anc) => matchesWorldIdentity(anc.world, world))
-}
-
-/**
- * Seleciona `targetId` (salvando `snap` no nó ativo anterior) e atualiza o `world`/`label` do nó destino
- * para `nextWorld` — usado na sincronização remota para não descartar edições recebidas de outro cliente/MCP.
- */
-export function selectNodeWithWorld(
-  tree: SubmapTree,
-  targetId: string,
-  snap: ActiveNodeSnapshot,
-  nextWorld: World,
-): SubmapTree {
-  const selected = selectNode(tree, targetId, snap)
-  const target = selected.nodes[targetId]
-  if (!target) return selected
-  return syncActiveNode(selected, {
-    world: nextWorld,
-    edited: target.edited,
-    history: target.history,
-  })
-}
-
-export interface RemoteTreeSyncResult {
-  kind: 'tree' | 'in-place'
-  tree: SubmapTree
-  /** Snapshot efetivo aplicado (usado para `liveSync.markApplied`). */
-  appliedWorld: World
-}
-
-/**
- * Resolve como um evento remoto (`applyRemoteWorld`) deve atualizar a árvore de submapas:
- * - em navegações que casam com filho/ancestral existente, sincroniza `world` do nó destino com `parsed` via `reuseWorld`;
- * - em `create_submap`/`browser_submap`/`redo` de novo submapa, adiciona filho preservando irmãos;
- * - em substituições totais, recria a árvore na raiz;
- * - nos demais casos (edição no mesmo mapa), devolve `kind: 'in-place'`.
- */
-export function resolveRemoteTreeSync(opts: {
-  tree: SubmapTree
-  snap: ActiveNodeSnapshot
-  parsed: World
-  mergedWithPrev: World
-  reason: string
-  replaced: boolean
-  isReplaceReason: boolean
-  inferCrop?: (parent: World, child: World) => CropRect | undefined
-  reuseWorld: (prev: World, next: World) => World
-}): RemoteTreeSyncResult {
-  const { tree, snap, parsed, mergedWithPrev, reason, replaced, isReplaceReason, inferCrop, reuseWorld } = opts
-  const prev = snap.world
-  const isChildNav = reason === 'redo' || reason === 'browser_enter_child'
-  const matchingChild = isChildNav ? findMatchingChild(tree, mergedWithPrev) : undefined
-  const isSubmapPush =
-    reason === 'create_submap' ||
-    reason === 'browser_submap' ||
-    (reason === 'redo' && !matchingChild && mergedWithPrev.points !== prev.points && !!mergedWithPrev.params.region)
-  const isParentNav = reason === 'undo' || reason === 'browser_return_parent'
-  const matchingParent = isParentNav ? findMatchingParent(tree, mergedWithPrev) : undefined
-  const isFullReplace = isReplaceReason || replaced
-
-  if (matchingChild) {
-    const synced = reuseWorld(matchingChild.world, parsed)
-    return {
-      kind: 'tree',
-      tree: selectNodeWithWorld(tree, matchingChild.id, snap, synced),
-      appliedWorld: synced,
-    }
-  }
-  if (isSubmapPush) {
-    return {
-      kind: 'tree',
-      tree: addChildSubmap(tree, snap, {
-        world: mergedWithPrev,
-        crop: inferCrop?.(prev, mergedWithPrev),
-        label: worldLabel(mergedWithPrev),
-      }),
-      appliedWorld: mergedWithPrev,
-    }
-  }
-  if (matchingParent) {
-    const synced = reuseWorld(matchingParent.world, parsed)
-    return {
-      kind: 'tree',
-      tree: selectNodeWithWorld(tree, matchingParent.id, snap, synced),
-      appliedWorld: synced,
-    }
-  }
-  if (reason === 'browser_return_parent' || reason === 'browser_enter_child' || (!isParentNav && isFullReplace)) {
-    return {
-      kind: 'tree',
-      tree: createSubmapTree(mergedWithPrev, false, createHistory<World>()),
-      appliedWorld: mergedWithPrev,
-    }
-  }
-  return {
-    kind: 'in-place',
-    tree,
-    appliedWorld: mergedWithPrev,
-  }
 }

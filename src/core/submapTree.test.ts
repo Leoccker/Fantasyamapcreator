@@ -3,23 +3,20 @@ import { generate } from './generate'
 import { createHistory } from './history'
 import { addMarker } from './items'
 import type { CropRect } from './kingdoms'
-import { reuseUnchangedWorldData } from './liveProtocol'
 import { patchSettings } from './settings'
 import {
   addChildSubmap,
   ancestorsOf,
   childrenOf,
   createSubmapTree,
-  findMatchingChild,
-  findMatchingParent,
   getActiveNode,
   hasEditedInSubtree,
   hasEditedInTree,
+  insertChild,
   matchesWorldIdentity,
   removeSubmapNode,
-  resolveRemoteTreeSync,
   selectNode,
-  selectNodeWithWorld,
+  setNodeWorld,
   syncActiveNode,
   worldLabel,
 } from './submapTree'
@@ -35,6 +32,27 @@ describe('submapTree', () => {
     expect(worldLabel(makeWorld('alfa', 400, 300, 100, ''))).toBe('alfa')
     expect(worldLabel(makeWorld('alfa', 400, 300, 100, '   '))).toBe('alfa')
     expect(worldLabel(makeWorld('alfa', 400, 300, 100, '  Terras do Norte  '))).toBe('Terras do Norte')
+  })
+
+  it('insertChild insere sem ativar, valida pai e id; setNodeWorld troca o mundo do nó', () => {
+    const w = makeWorld('raiz')
+    const tree = createSubmapTree(w, false, createHistory(), 'raiz-1')
+    expect(createSubmapTree(w, false, createHistory()).rootId).not.toBe(createSubmapTree(w, false, createHistory()).rootId)
+
+    const history = createHistory<World>()
+    const next = insertChild(tree, 'raiz-1', { world: w, id: 'filho', edited: true, history })
+    expect(next.activeId).toBe('raiz-1')
+    expect(next.nodes['raiz-1'].childIds).toEqual(['filho'])
+    expect(next.nodes.filho).toMatchObject({ parentId: 'raiz-1', edited: true, history })
+    expect(Object.keys(next.nodes)).toEqual(['raiz-1', 'filho'])
+    expect(() => insertChild(next, 'nada', { world: w })).toThrow()
+    expect(() => insertChild(next, 'raiz-1', { world: w, id: 'filho' })).toThrow()
+
+    const renamed = patchSettings(w, { title: 'Vale' })
+    const set = setNodeWorld(next, 'filho', renamed)
+    expect(set.nodes.filho).toMatchObject({ world: renamed, label: 'Vale', edited: true })
+    expect(setNodeWorld(next, 'filho', renamed, false).nodes.filho.edited).toBe(false)
+    expect(setNodeWorld(next, 'nada', renamed)).toBe(next)
   })
 
   it('cria árvore inicial com raiz ativa e sincroniza snapshot sem mutar a anterior', () => {
@@ -237,101 +255,9 @@ describe('submapTree', () => {
     expect(hasEditedInSubtree(tree, idB)).toBe(false)
   })
 
-  it('matchesWorldIdentity, findMatchingChild e findMatchingParent encontram mapas correspondentes', () => {
+  it('matchesWorldIdentity compara seed, dimensões e células', () => {
     const w0 = makeWorld('raiz', 1000, 625, 200)
-    const w0Copy = makeWorld('raiz', 1000, 625, 200)
-    const w0Diff = makeWorld('raiz', 1000, 625, 250)
-    const w1 = makeWorld('filho-1', 800, 500, 200)
-    const w2 = makeWorld('filho-2', 800, 500, 200)
-    const w1Child = makeWorld('neto-1', 600, 400, 200)
-
-    expect(matchesWorldIdentity(w0, w0Copy)).toBe(true)
-    expect(matchesWorldIdentity(w0, w0Diff)).toBe(false)
-
-    let tree = createSubmapTree(w0, false, createHistory())
-    tree = addChildSubmap(tree, { world: w0, edited: false, history: getActiveNode(tree).history }, { world: w1 })
-    const id1 = tree.activeId
-    tree = addChildSubmap(tree, { world: w1, edited: false, history: getActiveNode(tree).history }, { world: w1Child })
-    const id1Child = tree.activeId
-    tree = selectNode(tree, tree.rootId, { world: w1Child, edited: false, history: getActiveNode(tree).history })
-    tree = addChildSubmap(tree, { world: w0, edited: false, history: getActiveNode(tree).history }, { world: w2 })
-
-    expect(findMatchingChild(tree, w1, tree.rootId)?.id).toBe(id1)
-    expect(findMatchingChild(tree, w1Child, id1)?.id).toBe(id1Child)
-    expect(findMatchingChild(tree, w1Child, tree.rootId)).toBeUndefined()
-
-    expect(findMatchingParent(tree, w1, id1Child)?.id).toBe(id1)
-    expect(findMatchingParent(tree, w0Copy, id1Child)?.id).toBe(tree.rootId)
-    expect(findMatchingParent(tree, w2, id1Child)?.id).toBeUndefined()
-  })
-
-  it('selectNodeWithWorld e resolveRemoteTreeSync atualizam edições remotas ao casar nó existente na árvore', () => {
-    const root = makeWorld('raiz-remota', 1000, 625, 200, 'Mundo')
-    const subA = makeWorld('sub-a', 800, 500, 200, 'Reino A')
-    const subB = makeWorld('sub-b', 800, 500, 200, 'Reino B')
-
-    let tree = createSubmapTree(root, false, createHistory())
-    tree = addChildSubmap(tree, { world: root, edited: false, history: getActiveNode(tree).history }, { world: subA })
-    const idA = tree.activeId
-    tree = selectNode(tree, tree.rootId, { world: subA, edited: false, history: getActiveNode(tree).history })
-    tree = addChildSubmap(tree, { world: root, edited: false, history: getActiveNode(tree).history }, { world: subB })
-    const idB = tree.activeId
-
-    // Outro cliente/MCP editou a raiz (novo marcador) e disparou undo/browser_return_parent de volta à raiz
-    const [rootEdited] = addMarker(root, 'city', 400, 300)
-    const backRes = resolveRemoteTreeSync({
-      tree,
-      snap: { world: subB, edited: false, history: getActiveNode(tree).history },
-      parsed: rootEdited,
-      mergedWithPrev: reuseUnchangedWorldData(subB, rootEdited),
-      reason: 'undo',
-      replaced: true,
-      isReplaceReason: false,
-      reuseWorld: reuseUnchangedWorldData,
-    })
-
-    expect(backRes.kind).toBe('tree')
-    expect(backRes.tree.activeId).toBe(tree.rootId)
-    expect(getActiveNode(backRes.tree).world.markers.length).toBe(rootEdited.markers.length)
-    expect(backRes.appliedWorld).toBe(getActiveNode(backRes.tree).world)
-    expect(childrenOf(backRes.tree, tree.rootId).map((c) => c.id)).toEqual([idA, idB])
-
-    // Evento remoto entra em subA levando título e marcador novos
-    const [subAEdited] = addMarker(patchSettings(subA, { title: 'Reino A Atualizado' }), 'fort', 200, 200)
-    const enterRes = resolveRemoteTreeSync({
-      tree: backRes.tree,
-      snap: { world: backRes.appliedWorld, edited: false, history: getActiveNode(backRes.tree).history },
-      parsed: subAEdited,
-      mergedWithPrev: reuseUnchangedWorldData(backRes.appliedWorld, subAEdited),
-      reason: 'browser_enter_child',
-      replaced: true,
-      isReplaceReason: false,
-      reuseWorld: reuseUnchangedWorldData,
-    })
-
-    expect(enterRes.kind).toBe('tree')
-    expect(enterRes.tree.activeId).toBe(idA)
-    expect(getActiveNode(enterRes.tree).world.markers.length).toBe(subAEdited.markers.length)
-    expect(getActiveNode(enterRes.tree).label).toBe('Reino A Atualizado')
-    expect(enterRes.appliedWorld).toBe(getActiveNode(enterRes.tree).world)
-
-    const direct = selectNodeWithWorld(backRes.tree, idA, { world: rootEdited, edited: false, history: createHistory() }, subAEdited)
-    expect(getActiveNode(direct).world).toBe(subAEdited)
-
-    // Substituição total recria a árvore limpa
-    const fresh = makeWorld('novo-mundo', 1000, 625, 200)
-    const replaceRes = resolveRemoteTreeSync({
-      tree: enterRes.tree,
-      snap: { world: subAEdited, edited: false, history: getActiveNode(enterRes.tree).history },
-      parsed: fresh,
-      mergedWithPrev: fresh,
-      reason: 'generate_world',
-      replaced: true,
-      isReplaceReason: true,
-      reuseWorld: reuseUnchangedWorldData,
-    })
-    expect(replaceRes.kind).toBe('tree')
-    expect(childrenOf(replaceRes.tree)).toEqual([])
-    expect(getActiveNode(replaceRes.tree).world).toBe(fresh)
+    expect(matchesWorldIdentity(w0, makeWorld('raiz', 1000, 625, 200))).toBe(true)
+    expect(matchesWorldIdentity(w0, makeWorld('raiz', 1000, 625, 250))).toBe(false)
   })
 })

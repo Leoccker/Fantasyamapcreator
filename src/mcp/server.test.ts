@@ -14,7 +14,7 @@ describe('MCP server end-to-end', () => {
     await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
   })
 
-  it('exposes all 29 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
+  it('exposes all 30 tools, 2 resources and 3 prompts and runs a full worldbuilding workflow', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-mcp-'))
     tempDirs.push(dir)
     const { client, session, liveBridge } = await setupClient(dir)
@@ -40,6 +40,7 @@ describe('MCP server end-to-end', () => {
       'manage_markers',
       'manage_rivers',
       'manage_routes',
+      'manage_submaps',
       'measure_route',
       'query_places',
       'regenerate_kingdoms',
@@ -749,4 +750,99 @@ describe('MCP server end-to-end', () => {
     expect(session.world!.params.region).toBeDefined()
     expect(session.filePath).toBeNull()
   }, 20_000)
+
+  it('lists, opens and deletes submaps, and save_world never writes a child over the parent file', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-sub-'))
+    tempDirs.push(dir)
+    const { client, session } = await setupClient(dir)
+    const call = async (name: string, args: Record<string, unknown> = {}) =>
+      parseTextContent(await client.callTool({ name, arguments: args }))
+    const manage = (args: Record<string, unknown>) => client.callTool({ name: 'manage_submaps', arguments: args })
+    const crop = { minX: 100, minY: 100, maxX: 500, maxY: 350 }
+
+    await call('generate_world', { seed: 'sub-tools', size: 'small', kingdoms: 1 })
+    const parentFile = path.join(dir, 'parent.json')
+    await call('save_world', { filePath: 'parent.json' })
+    const rootId = session.mapId!
+    const created = await call('create_submap', { crop, size: 'small', detail: 0 })
+    expect(created).toMatchObject({ mapId: session.mapId, parentId: rootId })
+    expect((await client.callTool({ name: 'save_world', arguments: {} })).isError).toBe(true)
+
+    const list = await call('manage_submaps', { action: 'list' })
+    expect(list).toMatchObject({ currentMapId: created.mapId, limit: 50 })
+    expect(list.maps).toMatchObject([
+      { id: rootId, parentId: null, crop: null, current: false, viewedByTabs: 0 },
+      { id: created.mapId, parentId: rootId, crop, current: true, edited: false },
+    ])
+
+    await call('manage_markers', { operations: [{ action: 'add', kind: 'city', x: 300, y: 200 }] })
+    expect(await call('manage_submaps', { action: 'open', mapId: 'parent' })).toMatchObject({ mapId: rootId, parentId: null })
+    const saved = await call('save_world')
+    expect(saved.filePath).toBe(parentFile)
+    expect(parseWorld(await readFile(parentFile, 'utf8')).params.region).toBeUndefined()
+
+    // Edições feitas no editor exigem `force` para excluir.
+    session.applyExternal(session.worldOf(created.mapId)!, { mapId: created.mapId })
+    expect((await manage({ action: 'delete', mapId: created.mapId })).isError).toBe(true)
+    expect((await manage({ action: 'delete', mapId: rootId })).isError).toBe(true)
+    expect((await manage({ action: 'open', mapId: 'map-nope' })).isError).toBe(true)
+    expect(await call('manage_submaps', { action: 'delete', mapId: created.mapId, force: true })).toEqual({
+      ok: true,
+      removed: [created.mapId],
+      currentMapId: rootId,
+    })
+  }, 20_000)
+
+  it('creates shaped submaps from polygon and followBorder, keeps queries inside and round-trips save/load', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fmc-shape-'))
+    tempDirs.push(dir)
+    const { client, session } = await setupClient(dir)
+    const call = async (name: string, args: Record<string, unknown> = {}) =>
+      parseTextContent(await client.callTool({ name, arguments: args }))
+
+    await call('generate_world', { seed: 'shape-tools', size: 'small', kingdoms: 3, waterPct: 40 })
+    const rootId = session.mapId!
+    const kingdomId = session.world!.states[0].id
+    const polygon = [
+      { x: 200, y: 100 },
+      { x: 800, y: 150 },
+      { x: 450, y: 550 },
+    ]
+    const crop = { minX: 100, minY: 100, maxX: 500, maxY: 350 }
+
+    for (const [args, message] of [
+      [{ polygon, crop }, 'exclusivo'],
+      [{ polygon, kingdomId }, 'exclusivo'],
+      [{ polygon, followBorder: true }, 'followBorder só vale junto de kingdomId'],
+      [{ polygon: polygon.slice(0, 2) }, 'polygon'],
+      [{ polygon: [{ x: 0, y: 0 }, { x: 100, y: 100 }, { x: 200, y: 200 }] }, 'não cobre nenhuma área'],
+    ] as const) {
+      const res = await client.callTool({ name: 'create_submap', arguments: args })
+      expect(res.isError).toBe(true)
+      expect((res.content as { text: string }[])[0].text).toContain(message)
+      expect(session.mapId).toBe(rootId)
+    }
+
+    for (const args of [{ polygon }, { kingdomId, followBorder: true }]) {
+      const created = await call('create_submap', { ...args, size: 'small', detail: 0, generateLocalPlaces: true })
+      expect(created).toMatchObject({ ok: true, outlined: true, summary: { meta: { outlined: true } } })
+      expect((await call('inspect_world')).summary.meta.outlined).toBe(true)
+
+      const { locations } = await call('find_locations', { terrain: 'any', limit: 20, avoidOverlays: false })
+      expect(locations.length).toBeGreaterThan(0)
+      for (const p of locations) expect((await call('sample_point', { x: p.x, y: p.y })).outsideOutline).toBeUndefined()
+      // Um canto da folha fica sempre fora (a margem separa a forma da borda).
+      expect((await call('sample_point', { x: 1, y: session.world!.height - 1 })).outsideOutline).toBe(true)
+
+      const outline = session.world!.params.region!.outline
+      await call('save_world', { filePath: 'shaped.json' })
+      await call('load_world', { filePath: 'shaped.json' })
+      expect(session.world!.params.region!.outline).toEqual(outline)
+      expect((await call('inspect_world')).summary.meta.outlined).toBe(true)
+      // load_world descarta a árvore; recria a raiz para o próximo caso.
+      await call('generate_world', { seed: 'shape-tools', size: 'small', kingdoms: 3, waterPct: 40 })
+    }
+
+    expect((await call('create_submap', { crop, size: 'small', detail: 0 })).outlined).toBe(false)
+  }, 30_000)
 })

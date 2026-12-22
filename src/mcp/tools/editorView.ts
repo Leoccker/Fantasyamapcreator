@@ -82,7 +82,9 @@ export function registerEditorView({ server, session, liveBridge }: ToolContext)
           return jsonResult({ ok: true, connected: false, clients: 0, view: null, item: null })
         }
         const view = liveBridge.getView(args.clientId)
-        const world = session.world
+        const mapId = view?.mapId ?? session.mapId
+        const world = mapId ? session.worldOf(mapId) : undefined
+        const map = view && world ? { id: mapId!, label: session.tree!.nodes[mapId!].label, current: mapId === session.mapId } : null
         const item =
           view?.selection && world && liveBridge.isViewForCurrentMap(view) ? resolveSelectedItem(world, view.selection) : null
         return jsonResult({
@@ -90,6 +92,7 @@ export function registerEditorView({ server, session, liveBridge }: ToolContext)
           connected: true,
           clients: status.clients,
           view,
+          map,
           item,
         })
       }

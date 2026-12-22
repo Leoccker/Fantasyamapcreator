@@ -6,6 +6,7 @@ import { markerKindName } from './items'
 import { formatDistanceKm, TRAVEL_SPEEDS_KM_PER_DAY } from './measure'
 import { getMesh } from './mesh'
 import { CULTURE_NAMES } from './names'
+import { shapeCells } from './shape'
 import type { Marker, State, World } from './world'
 
 interface KingdomStats {
@@ -84,6 +85,8 @@ export function generateGazetteer(w: World): string {
   const heightKm = w.height * w.settings.kmPerUnit
   const totalAreaKm2 = widthKm * heightKm
 
+  const inside = shapeCells(w)
+  let total = 0 // células visíveis; a área em km² continua sobre n
   let landCells = 0
   const stats = new Map<number, KingdomStats>()
   for (const st of w.states) {
@@ -91,6 +94,8 @@ export function generateGazetteer(w: World): string {
   }
 
   for (let i = 0; i < n; i++) {
+    if (inside && inside[i] !== 2) continue
+    total++
     const b = w.biome[i]
     if (!isWaterBiome(b)) landCells++
     const sid = w.stateId[i]
@@ -138,7 +143,7 @@ export function generateGazetteer(w: World): string {
   out.push('| Propriedade | Valor |')
   out.push('| --- | --- |')
   out.push(`| Dimensões | ${formatDistanceKm(widthKm)} × ${formatDistanceKm(heightKm)} (~${fmtInt(totalAreaKm2)} km²) |`)
-  out.push(`| Terra / Água | ${fmtPct(landCells, n)} terra · ${fmtPct(n - landCells, n)} água |`)
+  out.push(`| Terra / Água | ${fmtPct(landCells, total)} terra · ${fmtPct(total - landCells, total)} água |`)
   out.push(`| Escala | 1 unidade = ${w.settings.kmPerUnit.toLocaleString('pt-BR')} km |`)
   out.push(`| Grade | ${w.settings.gridType === 'hex' ? 'Hexagonal' : 'Quadrada'} (${formatDistanceKm(w.settings.gridKm)} por célula) |`)
   out.push('')

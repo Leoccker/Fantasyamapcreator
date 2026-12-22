@@ -7,6 +7,7 @@ import { getMesh, type Mesh } from './mesh'
 import { cultureForGeography, makePlaceNamer, type NameCulture } from './names'
 import { rngFor } from './rng'
 import { inBox, overlayBoxes } from './settings'
+import { shapeCells } from './shape'
 import { POINT_DECIMALS, round, TEXT_LIMITS, type Marker, type PlaceDensity, type World } from './world'
 
 export interface GeneratePlacesOptions {
@@ -793,7 +794,9 @@ function analyzeWorld(w: World, mesh: Mesh): WorldGeo {
 
   const overlays = overlayBoxes(w)
   const margin = Math.max(16, Math.min(w.width, w.height) * 0.035)
+  const inside = shapeCells(w)
   const insideSafe = (i: number) => {
+    if (inside && inside[i] !== 2) return false
     const x = w.points[2 * i]
     const y = w.points[2 * i + 1]
     if (x < margin || x > w.width - margin || y < margin || y > w.height - margin) return false
@@ -816,7 +819,7 @@ function analyzeWorld(w: World, mesh: Mesh): WorldGeo {
   for (let i = 0; i < n; i++) {
     const b = w.biome[i]
     const land = !isWaterBiome(b)
-    if (land) landCount++
+    if (land && (!inside || inside[i] === 2)) landCount++
 
     let touchesOcean = false
     let touchesBigLake = false

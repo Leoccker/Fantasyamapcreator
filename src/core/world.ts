@@ -66,6 +66,11 @@ export interface BorderLakeRun extends BorderOceanRun {
   level: number
 }
 
+/** Anéis planos [x0, y0, x1, y1, ...] em coordenadas da folha do submapa (podem cair fora dela); preenchimento nonzero. */
+export type SubmapShape = number[][]
+
+export const SHAPE_LIMITS = { layers: 8, points: 4000 } as const
+
 export interface SubmapRegion {
   u0: number
   v0: number
@@ -77,6 +82,8 @@ export interface SubmapRegion {
   cellScale: number
   oceanEdges: BorderOceanRun[]
   lakeEdges: BorderLakeRun[]
+  /** Recorte não retangular: um ponto é visível se estiver dentro de todas as camadas. */
+  outline?: SubmapShape[]
 }
 
 /**
@@ -437,7 +444,27 @@ function parseSubmapRegion(v: unknown): SubmapRegion {
     return { side, from, to, level }
   })
 
-  return { u0, v0, u1, v1, rootSeed, rootAspect, borderDist, cellScale, oceanEdges, lakeEdges }
+  const outline = o.outline === undefined ? undefined : parseOutline(o.outline)
+
+  return { u0, v0, u1, v1, rootSeed, rootAspect, borderDist, cellScale, oceanEdges, lakeEdges, ...(outline ? { outline } : {}) }
+}
+
+function parseOutline(v: unknown): SubmapShape[] {
+  const name = 'params.region.outline'
+  if (!Array.isArray(v) || v.length < 1 || v.length > SHAPE_LIMITS.layers) {
+    throw new WorldParseError(`${name} deve ter de 1 a ${SHAPE_LIMITS.layers} camadas.`)
+  }
+  return v.map((layer, i) => {
+    if (!Array.isArray(layer) || !layer.length) throw new WorldParseError(`${name}[${i}] deve ter ao menos um anel.`)
+    let total = 0
+    return layer.map((item, k) => {
+      const ring = numArray(item, `${name}[${i}][${k}]`)
+      if (ring.length % 2 || ring.length < 6) throw new WorldParseError(`${name}[${i}][${k}] deve ter ao menos 3 pares x,y.`)
+      total += ring.length / 2
+      if (total > SHAPE_LIMITS.points) throw new WorldParseError(`${name}[${i}]: no máximo ${SHAPE_LIMITS.points} pontos.`)
+      return ring
+    })
+  })
 }
 
 function parseSettings(v: unknown, version: number): MapSettings {

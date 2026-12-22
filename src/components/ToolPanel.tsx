@@ -10,6 +10,7 @@ import { SETTINGS_LIMITS } from '../core/settings'
 import type { SubmapLayout } from '../core/submap'
 import { ROUTE_KIND_NAMES, ROUTE_KINDS, type RouteKind, type State } from '../core/world'
 import { IconPicker } from './IconPicker'
+import type { SubmapMode } from './useMapInteraction'
 import { toolDef, TOOLS, type Tool } from './tools'
 import { Select } from './Select'
 
@@ -41,6 +42,13 @@ interface Props {
   riverPointCount: number
   onFinishRiver(): void
   onCancelRiver(): void
+  submapMode: SubmapMode
+  onSubmapMode(mode: SubmapMode): void
+  /** Reino do modo fronteiras (null: nenhum escolhido). */
+  submapKingdom: number | null
+  onSubmapKingdom(id: number): void
+  /** Motivo de a região escolhida não servir. */
+  submapError: string | null
   submapRect: CropRect | null
   submapLayout: SubmapLayout | null
   submapConfig: SubmapConfig
@@ -68,6 +76,11 @@ export function ToolPanel({
   riverPointCount,
   onFinishRiver,
   onCancelRiver,
+  submapMode,
+  onSubmapMode,
+  submapKingdom,
+  onSubmapKingdom,
+  submapError,
   submapRect,
   submapLayout,
   submapConfig,
@@ -76,6 +89,7 @@ export function ToolPanel({
   onClearSubmap,
 }: Props) {
   const controls = toolDef(tool).controls
+  const kingdomChosen = states.some((s) => s.id === submapKingdom) // pode ter sido excluído depois de escolhido
   const fileRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
   const routeKindRef = useRef<HTMLButtonElement>(null)
@@ -312,7 +326,29 @@ export function ToolPanel({
       )}
       {controls.includes('submap') && (
         <>
+          <label>
+            Forma
+            <Select value={submapMode} onChange={(e) => onSubmapMode(e.target.value as SubmapMode)}>
+              <option value="rect">Retângulo</option>
+              <option value="free">Forma livre</option>
+              <option value="kingdom">Fronteiras de um reino</option>
+            </Select>
+          </label>
+          {submapMode === 'kingdom' && (
+            <label>
+              Reino do submapa
+              <Select value={kingdomChosen ? submapKingdom! : 0} onChange={(e) => Number(e.target.value) && onSubmapKingdom(Number(e.target.value))}>
+                {!kingdomChosen && <option value={0}>{states.length ? 'Escolha um reino…' : 'O mapa não tem reinos'}</option>}
+                {states.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
           <div className="measure-box" role="status" aria-live="polite">
+            {submapError && <p className="hint error">{submapError}</p>}
             {submapLayout ? (
               <dl className="measure-list">
                 <dt>Região</dt>
@@ -330,7 +366,15 @@ export function ToolPanel({
                 </dd>
               </dl>
             ) : (
-              <p className="hint">Arraste no mapa para selecionar a região do submapa, ou escolha um reino na seção Lugares.</p>
+              !submapError && (
+                <p className="hint">
+                  {submapMode === 'rect'
+                    ? 'Arraste no mapa para selecionar a região do submapa, ou escolha um reino na seção Lugares.'
+                    : submapMode === 'free'
+                      ? 'Desenhe a forma no mapa: arraste como um laço ou clique nos vértices.'
+                      : 'Escolha o reino cujas fronteiras serão o contorno do submapa.'}
+                </p>
+              )
             )}
           </div>
           <label>
@@ -359,6 +403,7 @@ export function ToolPanel({
             <input
               type="text"
               maxLength={SETTINGS_LIMITS.title}
+              placeholder={states.find((s) => s.id === submapKingdom)?.name}
               value={submapConfig.title}
               onChange={(e) => onSubmapConfig({ ...submapConfig, title: e.target.value })}
             />
@@ -395,7 +440,13 @@ export function ToolPanel({
               </button>
             )}
           </div>
-          <p className="hint">Arraste cantos/bordas para ajustar; Enter gera; Esc ou botão direito limpa.</p>
+          <p className="hint">
+            {submapMode === 'rect'
+              ? 'Arraste cantos/bordas para ajustar; Enter gera; Esc ou botão direito limpa.'
+              : submapMode === 'free'
+                ? 'Solte o laço para fechar; com vértices, duplo clique, Enter ou clique no primeiro fecha. Backspace desfaz; Enter de novo gera; Esc ou botão direito limpa.'
+                : 'Fora das fronteiras fica pergaminho vazio. Enter no mapa gera; Esc ou botão direito limpa.'}
+          </p>
         </>
       )}
     </div>

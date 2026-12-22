@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Resvg } from '@resvg/resvg-js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generate } from '../core/generate'
 import { addIcon, addMarker, addRiver, addRoute } from '../core/items'
@@ -46,6 +47,18 @@ describe('renderHeadless', () => {
     expect(svg.match(/<image id="img\d+"/g)?.length).toBe(1)
     expect(svg.match(/<use xlink:href="#img0"/g)?.length).toBe(2)
     expect(svg).not.toContain('@font-face')
+  })
+
+  it('shaped submap: nested clip per layer and blank paper outside the outline', () => {
+    const outline = [[[300, 200, 700, 200, 500, 450]], [[0, 0, 1000, 0, 1000, 625, 0, 625]]]
+    const shaped = { ...base, params: { ...base.params, region: { outline } } } as unknown as typeof base
+    const layers = { frame: false, scale: false, compass: false, markers: false, labels: false }
+    const svg = renderWorldSvg(shaped, { layers })
+    expect(svg).toContain('<g clip-path="url(#mcpShape0)">\n<g clip-path="url(#mcpShape1)">')
+    expect(renderWorldSvg(base, { layers })).not.toContain('mcpShape')
+    const { pixels } = new Resvg(svg).render()
+    const paper = PARCHMENT.paper.match(/[0-9a-f]{2}/gi)!.map((h) => parseInt(h, 16))
+    expect([...pixels.subarray(0, 3)]).toEqual(paper)
   })
 
   it('embeds @font-face only when embedFonts is true', () => {

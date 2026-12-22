@@ -46,6 +46,8 @@ export interface RemoteOptions {
   /** Limite de taxa: false recusa a chamada de ferramenta. */
   allowCall(): boolean
   historyLimit?: number
+  /** Máximo de mapas (raiz + submapas) por sessão. */
+  maxMaps?: number
 }
 
 export interface CreateServerOptions {
@@ -59,7 +61,7 @@ export interface CreateServerOptions {
 
 export function createMapMcpServer(options: CreateServerOptions = {}): { server: McpServer; session: MapSession; liveBridge: LiveBridge } {
   const { remote } = options
-  const session = options.session ?? new MapSession(remote?.historyLimit, Boolean(remote))
+  const session = options.session ?? new MapSession(remote?.historyLimit, remote?.maxMaps)
   const liveBridge = options.liveBridge ?? new LiveBridge(session)
   const workdir = remote ? undefined : (options.workdir ?? process.env.MAP_MCP_WORKDIR)
   if (remote) liveBridge.attach({ mount: remote.mount, appUrl: remote.publicUrl })

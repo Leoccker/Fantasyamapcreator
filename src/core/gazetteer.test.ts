@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { Biome } from './biomes'
 import { generateGazetteer } from './gazetteer'
 import { generate } from './generate'
 import { addLabel, addMarker, patchItem } from './items'
@@ -48,5 +49,19 @@ describe('gazetteer em Markdown', () => {
     expect(md).toContain('# vazio')
     expect(md).toContain('0 reinos · 0 lugares')
     expect(md).toContain('## Referência de Viagem')
+  })
+})
+
+describe('gazetteer de submapa com forma', () => {
+  const region = {
+    u0: 0, v0: 0, u1: 1, v1: 1, rootSeed: 'gaz', rootAspect: 1.6,
+    borderDist: [0, 0, 0, 0] as [number, number, number, number], cellScale: 1, oceanEdges: [], lakeEdges: [],
+    outline: [[[0, 0, 400, 0, 400, 500, 0, 500]]],
+  }
+
+  it('calcula percentuais só sobre o que está dentro do contorno', () => {
+    const base = generate({ seed: 'gaz', width: 800, height: 500, continents: 1, waterPct: 40, cellCount: 1000, kingdoms: 0 })
+    const inland = { ...base, biome: base.biome.map(() => Biome.Grassland), params: { ...base.params, region } }
+    expect(generateGazetteer(inland)).toContain('| Terra / Água | 100% terra · 0% água |')
   })
 })

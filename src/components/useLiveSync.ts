@@ -1,21 +1,33 @@
 // React hook for bidirectional live synchronization between the browser editor and the local MCP LiveBridge.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { LivePushResponse, LiveViewEvent, LiveViewPush, LiveViewState, LiveWorldEvent } from '../core/liveProtocol'
+import {
+  reuseUnchangedWorldData,
+  type LiveMapInfo,
+  type LivePushRequest,
+  type LivePushResponse,
+  type LiveTreeEvent,
+  type LiveViewEvent,
+  type LiveViewPush,
+  type LiveViewState,
+  type LiveWorldEvent,
+} from '../core/liveProtocol'
 import {
   applyRemoteEvent,
   beginPush,
   completePush,
   createLiveSyncState,
-  discardQueued as discardQueuedState,
   markApplied as markAppliedState,
   pauseSync,
+  planTreeSync,
   queuePush,
   resumeSync as resumeSyncState,
   type LiveSyncState,
   type PushOutcome,
   type RemoteEventResult,
 } from '../core/liveSyncState'
-import type { World } from '../core/world'
+import { createHistory } from '../core/history'
+import { createSubmapTree, insertChild, matchesWorldIdentity, setNodeWorld, type SubmapTree } from '../core/submapTree'
+import { parseWorldObject, type World } from '../core/world'
 
 const STORAGE_KEY = 'fmc:mcp-live:v1'
 const IS_PROD = import.meta.env.PROD
@@ -86,13 +98,13 @@ export interface LiveSyncController {
   connect(url: string, token: string): void
   disconnect(): void
   togglePause(): void
-  pause(): void
-  resume(): void
-  discardQueued(): void
   setAutoFollow(v: boolean): void
-  pushWorld(world: World, reason?: string): void
+  pushWorld(mapId: string, world: World, reason?: string): void
+  /** Envia a árvore inteira (mapa novo, ou "Enviar mapa ao MCP"). */
+  pushTree(reason: string): void
+  deleteMaps(ids: string[]): void
   pushView(view: LiveViewState): void
-  markApplied(rev: number, world: World): void
+  markApplied(mapId: string, rev: number, world: World): void
   clearConflict(): void
 }
 
@@ -167,12 +179,30 @@ function persistConfig(cfg: StoredConfig): void {
   }
 }
 
+/** Mudança estrutural vinda do servidor, a aplicar de uma vez na árvore local. */
+export interface RemoteTreeChange {
+  /** Árvore inteira do servidor, no lugar da local. */
+  adopt?: SubmapTree
+  add: { info: LiveMapInfo; world: World }[]
+  remove: string[]
+  /** Mapa a mostrar (seguindo o agente), ou null para ficar onde está. */
+  show: string | null
+  reason: string
+  /** Quem trocou a árvore, quando ela foi adotada sem perguntar. */
+  replacedBy?: LiveTreeEvent['source']
+  /** Mapas excluídos no servidor mas mantidos na aba por terem edições não enviadas. */
+  kept?: string[]
+}
+
 export interface UseLiveSyncOptions {
+  /** Árvore da aba, já com o mapa aberto persistido no nó ativo. */
+  getLocalTree(): SubmapTree
+  /** Pergunta antes de trocar um mapa com edições pelo do servidor; false mantém o local. */
+  confirmReplace(): Promise<boolean>
   onRemoteWorld(event: LiveWorldEvent, follow: boolean, worldObj?: Record<string, unknown>): void
+  onRemoteTree(change: RemoteTreeChange): void
   onRemoteView?(event: LiveViewEvent): void
   onConflict?(message: string): void
-  /** Mapa atualmente aberto na aba, enviado automaticamente quando o MCP conecta sem mapa carregado. */
-  getCurrentWorld?(): World
 }
 
 export {
@@ -189,7 +219,7 @@ export {
 
 export function buildLiveStreamUrl(baseUrl: string, token: string, clientId: string): string {
   const cleanUrl = baseUrl.replace(/\/+$/, '')
-  return `${cleanUrl}/events?token=${encodeURIComponent(token)}&delta=1&clientId=${encodeURIComponent(clientId)}`
+  return `${cleanUrl}/events?token=${encodeURIComponent(token)}&delta=1&tree=1&clientId=${encodeURIComponent(clientId)}`
 }
 
 function activityLabel(ev: LiveWorldEvent): string {
@@ -197,7 +227,7 @@ function activityLabel(ev: LiveWorldEvent): string {
   return label ? `${ev.reason}: ${label}` : ev.reason
 }
 
-export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurrentWorld }: UseLiveSyncOptions): LiveSyncController {
+export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
   const [initial] = useState(readInitialConfig)
   const [url, setUrl] = useState(initial.url)
   const [token, setToken] = useState(initial.token)
@@ -216,14 +246,43 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
   }, [])
 
   const clientIdRef = useRef<string>(makeClientId())
-  const syncRef = useRef<LiveSyncState>(createLiveSyncState())
-  const resyncingRef = useRef(false)
+  /** Um estado de sincronização por mapa; a ordem de inserção é a de envio (pais antes dos filhos). */
+  const mapsRef = useRef(new Map<string, LiveSyncState>())
+  const sessionRef = useRef<string | null>(null)
+  const deletedRef = useRef(new Set<string>())
+  const pausedRef = useRef(false)
+  /** Falso até o primeiro `tree` da conexão: antes disso um push poderia substituir o mapa do servidor. */
+  const syncedRef = useRef(false)
+  /** Muda a cada (re)conexão, para abandonar trabalho assíncrono da anterior. */
+  const genRef = useRef(0)
+  const treeRef = useRef<LiveTreeEvent | null>(null)
+  const treeBusyRef = useRef(-1)
+  const adoptingRef = useRef(-1)
+  const agentMapRef = useRef<string | null>(null)
+  const flushingRef = useRef(false)
+  const pullsRef = useRef(new Map<string, Promise<boolean>>())
   const autoFollowRef = useRef(autoFollow)
   autoFollowRef.current = autoFollow
-  const callbacksRef = useRef({ onRemoteWorld, onRemoteView, onConflict, getCurrentWorld })
-  callbacksRef.current = { onRemoteWorld, onRemoteView, onConflict, getCurrentWorld }
+  const callbacksRef = useRef(options)
+  callbacksRef.current = options
   const connRef = useRef({ active, url, token, state })
   connRef.current = { active, url, token, state }
+
+  const stateFor = useCallback((mapId: string) => {
+    let sync = mapsRef.current.get(mapId)
+    if (!sync) {
+      sync = { ...createLiveSyncState(), sessionId: sessionRef.current, paused: pausedRef.current }
+      mapsRef.current.set(mapId, sync)
+    }
+    return sync
+  }, [])
+
+  const countPending = useCallback(() => {
+    let n = 0
+    for (const s of mapsRef.current.values()) n += s.pendingCount
+    if (pausedRef.current && treeRef.current && treeRef.current.clientId !== clientIdRef.current) n++
+    setPendingCount(n)
+  }, [])
 
   const reportConflict = useCallback(() => {
     const msg = 'Conflito de edição: sua alteração prevaleceu sobre uma atualização recente do MCP.'
@@ -231,9 +290,15 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     callbacksRef.current.onConflict?.(msg)
   }, [])
 
-  const deliver = useCallback((event: LiveWorldEvent, worldObj: Record<string, unknown>) => {
+  /** Entrega um mapa remoto à UI, a menos que ele ainda não exista na aba ou que haja edição local por enviar. */
+  const deliver = useCallback((mapId: string, event: LiveWorldEvent, worldObj: Record<string, unknown>) => {
+    if (adoptingRef.current === genRef.current) return
+    const node = callbacksRef.current.getLocalTree().nodes[mapId]
+    const sync = mapsRef.current.get(mapId)
+    if (!node || !sync || sync.queuedPush) return
+    if (!syncedRef.current && sync.lastPushedWorld && node.world !== sync.lastPushedWorld) return
     setLastActivity(activityLabel(event))
-    callbacksRef.current.onRemoteWorld(event, autoFollowRef.current, worldObj)
+    callbacksRef.current.onRemoteWorld({ ...event, mapId }, autoFollowRef.current, worldObj)
   }, [])
 
   const bridgeFetch = useCallback((endpoint: string, init?: RequestInit) => {
@@ -247,108 +312,321 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     })
   }, [])
 
+  /** Único envio em andamento, mapa a mapa. */
   const flushPush = useCallback(async () => {
-    const sync = syncRef.current
-    let payload = beginPush(sync, clientIdRef.current)
-    if (!payload) return
-
-    while (payload) {
-      const { active: isActive, url: curUrl, token: curToken } = connRef.current
-      if (!isActive || !curUrl || !curToken) {
-        sync.inFlight = null
-        sync.queuedPush = null
-        return
-      }
-
-      let outcome: PushOutcome
-      try {
-        const res = await bridgeFetch('/world', { method: 'POST', body: JSON.stringify(payload.body) })
-        let data: LivePushResponse
-        try {
-          data = (await res.json()) as LivePushResponse
-        } catch {
-          data = { ok: false, rev: sync.uiRev, conflict: false, error: `Falha ao sincronizar com MCP (HTTP ${res.status}).` }
+    if (flushingRef.current) return
+    flushingRef.current = true
+    try {
+      for (;;) {
+        const next = [...mapsRef.current].find(([, s]) => s.queuedPush && !s.paused && !s.inFlight)
+        if (!next) return
+        const [mapId, sync] = next
+        const node = callbacksRef.current.getLocalTree().nodes[mapId]
+        if (!node) {
+          sync.queuedPush = null
+          continue
         }
-        outcome = { status: res.status, response: data }
-      } catch {
-        outcome = { networkError: 'Não foi possível enviar a edição para o servidor MCP.' }
-      }
+        let payload = beginPush(sync, clientIdRef.current)
 
-      const done = completePush(sync, clientIdRef.current, outcome)
-      if (done.kind === 'retryFull') {
-        payload = done.payload
-        continue
-      }
+        while (payload) {
+          const { active: isActive, url: curUrl, token: curToken } = connRef.current
+          if (!isActive || !curUrl || !curToken) {
+            sync.inFlight = null
+            sync.queuedPush = null
+            break
+          }
 
-      if (done.kind === 'applyMirror') {
-        setError(done.error ?? null)
-        if (done.conflict) reportConflict()
-        deliver(done.event, done.worldObj)
-        return
-      }
+          let outcome: PushOutcome
+          try {
+            const body: LivePushRequest = {
+              ...payload.body,
+              mapId,
+              ...(sync.mirror.rev < 0 ? { node: { parentId: node.parentId, ...(node.crop ? { crop: node.crop } : {}) } } : {}),
+            }
+            const res = await bridgeFetch('/world', { method: 'POST', body: JSON.stringify(body) })
+            let data: LivePushResponse
+            try {
+              data = (await res.json()) as LivePushResponse
+            } catch {
+              data = { ok: false, rev: sync.uiRev, conflict: false, error: `Falha ao sincronizar com MCP (HTTP ${res.status}).` }
+            }
+            outcome = { status: res.status, response: data }
+          } catch {
+            outcome = { networkError: 'Não foi possível enviar a edição para o servidor MCP.' }
+          }
 
-      if (done.kind === 'error') {
-        setError(done.error)
-        payload = done.flushNext ? beginPush(sync, clientIdRef.current) : null
-        continue
+          const done = completePush(sync, clientIdRef.current, outcome)
+          if (done.kind === 'retryFull') {
+            payload = done.payload
+            continue
+          }
+          payload = null
+          if (done.kind === 'applyMirror') {
+            setError(done.error ?? null)
+            if (done.conflict) reportConflict()
+            deliver(mapId, done.event, done.worldObj)
+          } else if (done.kind === 'error') {
+            setError(done.error)
+          } else {
+            setError(null)
+            if (done.conflict) reportConflict()
+          }
+        }
       }
-
-      setError(null)
-      if (done.conflict) reportConflict()
-      payload = done.flushNext ? beginPush(sync, clientIdRef.current) : null
+    } finally {
+      flushingRef.current = false
     }
   }, [bridgeFetch, deliver, reportConflict])
 
   const applyOutcome = useCallback(
-    (res: RemoteEventResult, allowResync: boolean) => {
-      if (res.kind === 'ignore') return
-      if (res.kind === 'needFull') {
-        if (!allowResync || resyncingRef.current) return
-        const { active: isActive, url: curUrl, token: curToken } = connRef.current
-        if (!isActive || !curUrl || !curToken) return
-        resyncingRef.current = true
-        void bridgeFetch('/world', { cache: 'no-store' })
-          .then(async (r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`)
-            return (await r.json()) as LiveWorldEvent
-          })
-          .then((ev) => {
-            if (!connRef.current.active) return
-            const nextRes = applyRemoteEvent(syncRef.current, ev, clientIdRef.current)
-            applyOutcome(nextRes, false)
-          })
-          .catch(() => {
-            setError('Falha ao ressincronizar o mapa completo com o MCP.')
-          })
-          .finally(() => {
-            resyncingRef.current = false
-          })
-        return
+    (mapId: string, res: RemoteEventResult, origin?: Pick<LiveWorldEvent, 'source' | 'reason' | 'highlights'>) => {
+      if (res.kind === 'queued') countPending()
+      if (res.kind !== 'apply') return
+      // Um mapa completo buscado por causa de um evento mantém a origem e os destaques dele.
+      const event = origin ? { ...res.event, source: origin.source, reason: origin.reason, highlights: origin.highlights } : res.event
+      deliver(mapId, event, res.worldObj)
+    },
+    [countPending, deliver],
+  )
+
+  /** Busca o mapa completo até o espelho alcançar `minRev`; um de cada vez por mapa. False se não existe. */
+  const pull = useCallback(
+    (mapId: string, minRev: number, origin?: LiveWorldEvent) => {
+      const run = async () => {
+        for (let tries = 0; tries < 3; tries++) {
+          if (deletedRef.current.has(mapId) || !connRef.current.active) return false
+          const { mirror } = stateFor(mapId)
+          if (mirror.obj !== null && mirror.rev >= minRev) return true
+          const r = await bridgeFetch(`/world?mapId=${encodeURIComponent(mapId)}`, { cache: 'no-store' })
+          if (r.status === 404) return false
+          if (!r.ok) throw new Error(`HTTP ${r.status}`)
+          const ev = (await r.json()) as LiveWorldEvent
+          const res = applyRemoteEvent(stateFor(mapId), { ...ev, clientId: undefined }, clientIdRef.current)
+          // Sem evento de origem (mesclagem da árvore) a busca não é uma edição do agente: a aba não o segue.
+          applyOutcome(mapId, res, origin ?? { source: 'browser', reason: ev.reason })
+        }
+        return stateFor(mapId).mirror.obj !== null
       }
-      if (res.kind === 'serverEmpty') {
-        connRef.current.state = 'connected'
-        const current = callbacksRef.current.getCurrentWorld?.()
-        if (current && queuePush(syncRef.current, current, 'browser_sync', true)) {
+      const next = (pullsRef.current.get(mapId) ?? Promise.resolve(true)).then(run).catch(() => {
+        setError('Falha ao ressincronizar o mapa completo com o MCP.')
+        return false
+      })
+      pullsRef.current.set(mapId, next)
+      return next
+    },
+    [applyOutcome, bridgeFetch, stateFor],
+  )
+
+  const queueTree = useCallback(
+    (reason: string) => {
+      // Um mapa novo (ou o que o usuário preferiu manter) substitui o do servidor: nenhum nó está confirmado.
+      if (reason !== 'browser_sync') mapsRef.current.clear()
+      for (const node of Object.values(callbacksRef.current.getLocalTree().nodes)) {
+        queuePush(stateFor(node.id), node.world, reason, true)
+      }
+      void flushPush()
+    },
+    [flushPush, stateFor],
+  )
+
+  /** Mundo do espelho, já marcado como aplicado; `prev` preserva a malha (e a câmera) se for o mesmo mapa. */
+  const takeMirror = useCallback(
+    (mapId: string, prev: World | null = null) => {
+      const sync = stateFor(mapId)
+      if (!sync.mirror.obj) return null
+      const world = reuseUnchangedWorldData(prev, parseWorldObject(sync.mirror.obj))
+      markAppliedState(sync, sync.mirror.rev, world)
+      return world
+    },
+    [stateFor],
+  )
+
+  const adoptTree = useCallback(
+    async (ev: LiveTreeEvent, gen: number, ask: boolean) => {
+      const rootId = callbacksRef.current.getLocalTree().rootId
+      // Reconectou, ou o usuário trocou de mapa no meio: este evento não vale mais.
+      const stale = () => gen !== genRef.current || callbacksRef.current.getLocalTree().rootId !== rootId
+      adoptingRef.current = gen
+      syncedRef.current = false
+      try {
+        for (const info of ev.maps) await pull(info.id, info.rev)
+        if (stale()) return
+        const accept = !ask || (await callbacksRef.current.confirmReplace())
+        if (stale()) return
+
+        const local = callbacksRef.current.getLocalTree()
+        const active = local.nodes[local.activeId]
+        const [root, ...rest] = ev.maps
+        const showId = ev.agentMapId ?? root.id
+        const rootWorld = takeMirror(root.id, showId === root.id ? active.world : null)
+        if (!rootWorld) return
+        let tree = createSubmapTree(rootWorld, false, createHistory<World>(), root.id)
+        for (const info of rest) {
+          if (!info.parentId || !tree.nodes[info.parentId]) continue
+          const world = takeMirror(info.id, showId === info.id ? active.world : null)
+          if (world) tree = insertChild(tree, info.parentId, { id: info.id, world, crop: info.crop })
+        }
+        syncedRef.current = true
+        adoptingRef.current = -1
+
+        const single = Object.keys(local.nodes).length === 1
+        const match = accept || !single ? undefined : Object.values(tree.nodes).find((n) => matchesWorldIdentity(n.world, active.world))
+        if (!accept && !match) {
+          queueTree('browser_keep')
+          return
+        }
+        let show = tree.nodes[showId] ? showId : root.id
+        if (match) {
+          tree = setNodeWorld(tree, match.id, active.world, true)
+          tree = { ...tree, nodes: { ...tree.nodes, [match.id]: { ...tree.nodes[match.id], history: active.history } } }
+          show = match.id
+        }
+        for (const id of [...mapsRef.current.keys()]) if (!tree.nodes[id]) mapsRef.current.delete(id)
+        const replacedBy = ask ? undefined : ev.source
+        callbacksRef.current.onRemoteTree({ adopt: { ...tree, activeId: show }, add: [], remove: [], show, reason: ev.reason, replacedBy })
+        if (match) {
+          queuePush(stateFor(match.id), active.world, 'browser_keep', true)
           void flushPush()
         }
-        return
+      } finally {
+        if (adoptingRef.current === gen) adoptingRef.current = -1
       }
-      if (res.kind === 'queued') {
-        setPendingCount(res.pendingCount)
-        return
-      }
-      deliver(res.event, res.worldObj)
     },
-    [bridgeFetch, deliver, flushPush],
+    [flushPush, pull, queueTree, stateFor, takeMirror],
+  )
+
+  const deleteOnServer = useCallback(
+    async (ids: string[]) => {
+      for (const mapId of ids) {
+        try {
+          const res = await bridgeFetch('/delete', { method: 'POST', body: JSON.stringify({ mapId, clientId: clientIdRef.current }) })
+          if (!res.ok) setError(`Falha ao excluir o submapa no MCP (HTTP ${res.status}).`)
+        } catch {
+          setError('Não foi possível excluir o submapa no servidor MCP.')
+        }
+      }
+    },
+    [bridgeFetch],
+  )
+
+  const applyTree = useCallback(
+    async (ev: LiveTreeEvent, gen: number) => {
+      const local = callbacksRef.current.getLocalTree()
+      const plan = planTreeSync(mapsRef.current, local, deletedRef.current, ev)
+      if (plan.kind === 'wait') return
+      if (plan.kind === 'upload') {
+        syncedRef.current = true
+        agentMapRef.current = null
+        mapsRef.current.clear()
+        queueTree('browser_sync')
+        return
+      }
+      if (plan.kind === 'adopt') {
+        await adoptTree(ev, gen, plan.ask)
+        if (gen === genRef.current) agentMapRef.current = ev.agentMapId // a pergunta pode durar mais que a conexão
+        return
+      }
+
+      syncedRef.current = true
+      void deleteOnServer(plan.redelete)
+      for (const id of plan.push) {
+        const node = local.nodes[id]
+        const sync = stateFor(id)
+        if (sync.inFlight?.world !== node.world && sync.queuedPush?.world !== node.world) queuePush(sync, node.world, 'browser_edit')
+      }
+      // Estado novo (sem revisão) faz o envio levar `node`, e o servidor reinsere o mapa; pais antes dos filhos.
+      for (const id of plan.restore) mapsRef.current.delete(id)
+      for (const id of plan.restore) queuePush(stateFor(id), local.nodes[id].world, 'browser_edit', true)
+      void flushPush()
+
+      const add: RemoteTreeChange['add'] = []
+      for (const info of plan.pull) {
+        const found = await pull(info.id, info.rev)
+        if (gen !== genRef.current) return
+        if (!found || callbacksRef.current.getLocalTree().nodes[info.id]) continue
+        const world = takeMirror(info.id)
+        if (world) add.push({ info, world })
+      }
+      for (const id of plan.remove) mapsRef.current.delete(id)
+
+      const moved = ev.source === 'mcp' && ev.agentMapId !== agentMapRef.current
+      agentMapRef.current = ev.agentMapId
+      const show = moved && autoFollowRef.current ? ev.agentMapId : null
+      if (add.length || plan.remove.length || plan.kept.length || show) {
+        callbacksRef.current.onRemoteTree({ add, remove: plan.remove, show, reason: ev.reason, kept: plan.kept })
+      }
+    },
+    [adoptTree, deleteOnServer, flushPush, pull, queueTree, stateFor, takeMirror],
+  )
+
+  /** Eventos de árvore em série; enquanto ocupado ou pausado só o último fica guardado. */
+  const processTrees = useCallback(async () => {
+    const gen = genRef.current
+    if (treeBusyRef.current === gen) return
+    treeBusyRef.current = gen
+    while (gen === genRef.current && !pausedRef.current && treeRef.current) {
+      const ev = treeRef.current
+      treeRef.current = null
+      try {
+        await applyTree(ev, gen)
+      } catch {
+        setError('Falha ao sincronizar os submapas com o MCP.')
+      }
+    }
+    if (treeBusyRef.current === gen) treeBusyRef.current = -1
+  }, [applyTree])
+
+  const receiveTree = useCallback(
+    (ev: LiveTreeEvent) => {
+      if (ev.sessionId !== sessionRef.current) {
+        sessionRef.current = ev.sessionId
+        mapsRef.current.clear()
+        deletedRef.current.clear()
+        agentMapRef.current = null
+      }
+      const held = treeRef.current
+      treeRef.current = held
+        ? { ...ev, reason: held.reason === 'sync' ? 'sync' : ev.reason, source: held.source === 'mcp' ? 'mcp' : ev.source }
+        : ev
+      if (pausedRef.current) countPending()
+      else void processTrees()
+    },
+    [countPending, processTrees],
   )
 
   const pushWorld = useCallback(
-    (world: World, reason = 'browser_edit') => {
+    (mapId: string, world: World, reason = 'browser_edit') => {
+      const { active: isActive, state: curState } = connRef.current
+      // Antes do primeiro `tree` a edição fica só local; a mesclagem a envia.
+      if (!isActive || curState !== 'connected' || !syncedRef.current) return
+      queuePush(stateFor(mapId), world, reason)
+      void flushPush()
+    },
+    [flushPush, stateFor],
+  )
+
+  const pushTree = useCallback(
+    (reason: string) => {
       const { active: isActive, state: curState } = connRef.current
       if (!isActive || curState !== 'connected') return
-      if (queuePush(syncRef.current, world, reason)) void flushPush()
+      // Pedido do usuário: a árvore local passa a valer, mesmo que uma adoção do servidor estivesse pendente.
+      syncedRef.current = true
+      queueTree(reason)
     },
-    [flushPush],
+    [queueTree],
+  )
+
+  const deleteMaps = useCallback(
+    (ids: string[]) => {
+      for (const id of ids) {
+        deletedRef.current.add(id)
+        mapsRef.current.delete(id)
+      }
+      const { active: isActive, state: curState } = connRef.current
+      // Desconectado, o próximo `tree` traz o mapa de volta na lista e ele é excluído de novo.
+      if (isActive && curState === 'connected') void deleteOnServer(ids)
+    },
+    [deleteOnServer],
   )
 
   const pushView = useCallback(
@@ -356,9 +634,10 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
       const { active: isActive, url: curUrl, token: curToken, state: curState } = connRef.current
       if (!isActive || curState !== 'connected' || !curUrl || !curToken) return
       const body: LiveViewPush = {
-        ...(syncRef.current.sessionId ? { sessionId: syncRef.current.sessionId } : {}),
+        ...(sessionRef.current ? { sessionId: sessionRef.current } : {}),
         clientId: clientIdRef.current,
-        mapRev: syncRef.current.uiRev,
+        mapRev: (view.mapId ? mapsRef.current.get(view.mapId)?.uiRev : undefined) ?? 0,
+        mapId: view.mapId,
         selection: view.selection,
         layers: view.layers,
       }
@@ -369,36 +648,47 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     [bridgeFetch],
   )
 
-  const markApplied = useCallback((rev: number, world: World) => {
-    markAppliedState(syncRef.current, rev, world)
-  }, [])
-
-  const discardQueued = useCallback(() => {
-    discardQueuedState(syncRef.current)
-  }, [])
-
-  const pause = useCallback(() => {
-    if (syncRef.current.paused) return
-    pauseSync(syncRef.current)
-    setPaused(true)
-  }, [])
-
-  const resume = useCallback(() => {
-    if (!syncRef.current.paused) return
-    const res = resumeSyncState(syncRef.current)
-    setPaused(false)
-    setPendingCount(0)
-    if (res.action === 'push') {
-      void flushPush()
-    } else if (res.action === 'apply') {
-      deliver(res.event, res.worldObj)
-    }
-  }, [deliver, flushPush])
+  const markApplied = useCallback(
+    (mapId: string, rev: number, world: World) => markAppliedState(stateFor(mapId), rev, world),
+    [stateFor],
+  )
 
   const togglePause = useCallback(() => {
-    if (syncRef.current.paused) resume()
-    else pause()
-  }, [pause, resume])
+    pausedRef.current = !pausedRef.current
+    setPaused(pausedRef.current)
+    if (pausedRef.current) {
+      for (const s of mapsRef.current.values()) pauseSync(s)
+      return
+    }
+    for (const [mapId, s] of [...mapsRef.current]) {
+      const res = resumeSyncState(s)
+      if (res.action === 'apply') deliver(mapId, res.event, res.worldObj)
+    }
+    setPendingCount(0)
+    void flushPush()
+    // Um `tree` segurado vale como reconexão: trocar um mapa com edições pergunta antes.
+    if (treeRef.current) treeRef.current = { ...treeRef.current, reason: 'sync' }
+    void processTrees()
+  }, [deliver, flushPush, processTrees])
+
+  /** (Re)conexão manual. Os estados por mapa ficam: sem eles, cópias velhas seriam reenviadas. */
+  const resetTransient = useCallback(() => {
+    genRef.current++
+    syncedRef.current = false
+    pausedRef.current = false
+    treeRef.current = null
+    pullsRef.current.clear()
+    for (const s of mapsRef.current.values()) {
+      s.paused = false
+      s.pendingCount = 0
+      s.pendingReplaced = false
+      s.queuedPush = null
+      // Atualização segurada e nunca aplicada: volta o espelho para ela ser buscada de novo.
+      if (s.mirror.rev > s.uiRev && !s.inFlight) s.mirror = { rev: s.uiRev, obj: null, event: null }
+    }
+    setPaused(false)
+    setPendingCount(0)
+  }, [])
 
   const connect = useCallback((nextUrl: string, nextToken: string) => {
     const cleanUrl = allowBridgeUrl(nextUrl)
@@ -414,15 +704,12 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     setManualDisconnect(false)
     setUrl(cleanUrl)
     setToken(cleanToken)
-    syncRef.current = createLiveSyncState()
-    resyncingRef.current = false
-    setPaused(false)
-    setPendingCount(0)
+    resetTransient()
     setConflict(null)
     setError(null)
     setActive(true)
     persistConfig({ url: cleanUrl, token: cleanToken, autoConnect: true, autoFollow: autoFollowRef.current })
-  }, [])
+  }, [resetTransient])
 
   // Autodescoberta no mesmo origin (`/__mcp_live`): conecta abas já abertas no link padrão sem abrir outra aba.
   useEffect(() => {
@@ -479,16 +766,39 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     const es = new EventSource(streamUrl)
 
     es.onopen = () => {
+      genRef.current++
+      syncedRef.current = false
+      treeRef.current = null
       connRef.current.state = 'connected'
       setState('connected')
       setError(null)
     }
 
+    es.addEventListener('tree', (rawEvent) => {
+      try {
+        receiveTree(JSON.parse((rawEvent as MessageEvent<string>).data) as LiveTreeEvent)
+      } catch {
+        setError('Evento recebido do MCP está corrompido.')
+      }
+    })
+
     es.addEventListener('world', (rawEvent) => {
       try {
         const ev = JSON.parse((rawEvent as MessageEvent<string>).data) as LiveWorldEvent
-        const outcome = applyRemoteEvent(syncRef.current, ev, clientIdRef.current)
-        applyOutcome(outcome, true)
+        if (!ev.mapId) {
+          const msg = 'Servidor MCP desatualizado: rode `npm run mcp:build` e reinicie.'
+          es.close()
+          setManualDisconnect(true)
+          setActive(false)
+          setState('disconnected')
+          setError(msg)
+          callbacksRef.current.onConflict?.(msg)
+          return
+        }
+        if (deletedRef.current.has(ev.mapId)) return
+        const res = applyRemoteEvent(stateFor(ev.mapId), ev, clientIdRef.current)
+        if (res.kind === 'needFull') void pull(ev.mapId, ev.rev, ev)
+        else applyOutcome(ev.mapId, res)
       } catch {
         setError('Evento recebido do MCP está corrompido.')
       }
@@ -528,19 +838,16 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
       closed = true
       es.close()
     }
-  }, [active, url, token, connect, applyOutcome])
+  }, [active, url, token, connect, applyOutcome, pull, receiveTree, stateFor])
 
   const disconnect = useCallback(() => {
     setManualDisconnect(true)
     setActive(false)
     setState('disconnected')
-    syncRef.current = createLiveSyncState()
-    resyncingRef.current = false
-    setPaused(false)
-    setPendingCount(0)
+    resetTransient()
     setError(null)
     persistConfig({ url: connRef.current.url, token: connRef.current.token, autoConnect: false, autoFollow: autoFollowRef.current })
-  }, [])
+  }, [resetTransient])
 
   const setAutoFollow = useCallback((v: boolean) => {
     setAutoFollowState(v)
@@ -564,11 +871,10 @@ export function useLiveSync({ onRemoteWorld, onRemoteView, onConflict, getCurren
     connect,
     disconnect,
     togglePause,
-    pause,
-    resume,
-    discardQueued,
     setAutoFollow,
     pushWorld,
+    pushTree,
+    deleteMaps,
     pushView,
     markApplied,
     clearConflict,

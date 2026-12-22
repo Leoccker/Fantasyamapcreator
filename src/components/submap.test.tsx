@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { Biome } from '../core/biomes'
 import { DEFAULTS, generate } from '../core/generate'
 import { computeSubmapLayout } from '../core/submap'
+import { ReplacedMap } from './ConfirmDiscard'
 import { MapSettingsPanel } from './MapSettingsPanel'
 import { PlacesPanel } from './PlacesPanel'
 import { ToolPanel } from './ToolPanel'
@@ -24,11 +25,10 @@ const fakeLive: LiveSyncController = {
   connect: () => {},
   disconnect: () => {},
   togglePause: () => {},
-  pause: () => {},
-  resume: () => {},
-  discardQueued: () => {},
   setAutoFollow: () => {},
   pushWorld: () => {},
+  pushTree: () => {},
+  deleteMaps: () => {},
   pushView: () => {},
   markApplied: () => {},
   clearConflict: () => {},
@@ -63,6 +63,11 @@ const baseToolProps = {
   onSubmapConfig: () => {},
   onGenerateSubmap: () => {},
   onClearSubmap: () => {},
+  submapMode: 'rect' as const,
+  onSubmapMode: () => {},
+  submapKingdom: null,
+  onSubmapKingdom: () => {},
+  submapError: null,
 }
 
 describe('UI de Submapa', () => {
@@ -81,6 +86,23 @@ describe('UI de Submapa', () => {
     expect(activeHtml).toContain('Nova escala')
     expect(activeHtml).toContain('Limpar')
     expect(activeHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>Gerar submapa<\/button>/)
+  })
+
+  it('ToolPanel tem o seletor de forma; o modo fronteiras pede o reino e mostra o erro', () => {
+    const rect = renderToStaticMarkup(<ToolPanel {...baseToolProps} submapRect={null} submapLayout={null} />)
+    expect(rect).toContain('Forma')
+    expect(rect).toContain('Fronteiras de um reino')
+    expect(rect).not.toContain('Reino do submapa')
+
+    const free = renderToStaticMarkup(<ToolPanel {...baseToolProps} submapMode="free" submapRect={null} submapLayout={null} />)
+    expect(free).toContain('Desenhe a forma no mapa')
+
+    const kingdom = renderToStaticMarkup(
+      <ToolPanel {...baseToolProps} states={world.states} submapMode="kingdom" submapError="Reino sem território." submapRect={null} submapLayout={null} />,
+    )
+    expect(kingdom).toContain('Reino do submapa')
+    expect(kingdom).toContain('Escolha um reino')
+    expect(kingdom).toContain('<p class="hint error">Reino sem território.</p>')
   })
 
   it('PlacesPanel renderiza botão Criar submapa acima de Excluir reino', () => {
@@ -202,5 +224,17 @@ describe('UI de Submapa', () => {
     const fineWorld = { ...world, width: 1000, height: 600, settings: { ...world.settings, kmPerUnit: 0.005, gridKm: 0.5 } }
     const html = renderToStaticMarkup(<MapSettingsPanel world={fineWorld} onPatch={() => {}} />)
     expect(html).toContain('5 km × 3 km')
+  })
+})
+
+describe('faixa de mapa trocado', () => {
+  it('diz quem trocou, tem rótulo acessível e não rouba o foco', () => {
+    const html = renderToStaticMarkup(<ReplacedMap source="mcp" onRestore={() => {}} onDismiss={() => {}} />)
+    expect(html).toContain('A IA trocou o mapa.')
+    expect(html).toContain('aria-label="Mapa anterior disponível"')
+    expect(html).toContain('Restaurar mapa anterior')
+    expect(html).not.toContain('autofocus')
+    const other = renderToStaticMarkup(<ReplacedMap source="browser" onRestore={() => {}} onDismiss={() => {}} />)
+    expect(other).toContain('Outra aba trocou o mapa.')
   })
 })

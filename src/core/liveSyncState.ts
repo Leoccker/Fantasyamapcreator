@@ -5,9 +5,12 @@ import {
   WORLD_KEYS,
   type LivePushRequest,
   type LivePushResponse,
+  type LiveMapInfo,
+  type LiveTreeEvent,
   type LiveWorldEvent,
   type WorldDelta,
 } from './liveProtocol'
+import type { SubmapTree } from './submapTree'
 import { serializeWorld, serializeWorldKeys, toSerializable, type World } from './world'
 
 export interface ServerMirror {
@@ -350,4 +353,79 @@ export function completePush(state: LiveSyncState, clientId: string, outcome: Pu
   }
 
   return { kind: 'ok', conflict: resp.conflict, flushNext: Boolean(state.queuedPush && !state.paused) }
+}
+
+export type TreePlan =
+  | { kind: 'upload' }
+  /** `ask`: the local tree would be lost unasked, so hand edits need the user's consent first. */
+  | { kind: 'adopt'; ask: boolean }
+  | { kind: 'wait' }
+  /** `restore` (parents first): deleted on the server but kept here; `kept`: the ones among them with unsent edits. */
+  | { kind: 'merge'; pull: LiveMapInfo[]; push: string[]; remove: string[]; redelete: string[]; restore: string[]; kept: string[] }
+
+/** Decides what a `tree` event means for this tab. `states` holds one sync state per map; `deleted`, maps removed here. */
+export function planTreeSync(
+  states: ReadonlyMap<string, LiveSyncState>,
+  local: SubmapTree,
+  deleted: ReadonlySet<string>,
+  ev: LiveTreeEvent,
+): TreePlan {
+  const root = ev.maps[0]
+  if (!root) return { kind: 'upload' }
+  const rootState = states.get(local.rootId)
+  const confirmedRoot = !!rootState && rootState.mirror.rev >= 0
+  // The server never had this root (failed or pending upload): it may be the only copy of the user's map.
+  const ask = ev.reason === 'sync' || !confirmedRoot
+  if (root.id !== local.rootId) {
+    // Our own replacement is still on its way: this event is about the old tree.
+    const uploading = !!(rootState?.queuedPush || rootState?.inFlight)
+    return ev.reason !== 'sync' && !confirmedRoot && uploading ? { kind: 'wait' } : { kind: 'adopt', ask }
+  }
+  if (!rootState) return { kind: 'adopt', ask }
+
+  const server = new Set(ev.maps.map((m) => m.id))
+  const confirmed = (id: string) => (states.get(id)?.mirror.rev ?? -1) >= 0
+  const push =
+    ev.reason === 'sync'
+      ? Object.values(local.nodes)
+          .filter((n) => !deleted.has(n.id) && !(confirmed(n.id) && !server.has(n.id)))
+          .filter((n) => !confirmed(n.id) || n.world !== states.get(n.id)!.lastPushedWorld)
+          .map((n) => n.id)
+      : []
+  const pull = ev.maps.filter((m) => {
+    const s = states.get(m.id)
+    if (deleted.has(m.id) || push.includes(m.id) || s?.inFlight) return false
+    return !Object.hasOwn(local.nodes, m.id) || !s || m.rev > s.mirror.rev
+  })
+  // An event older than the map's confirmation must not remove a child that was just created.
+  const gone = new Set(
+    Object.keys(local.nodes).filter(
+      (id) => id !== local.rootId && !server.has(id) && confirmed(id) && ev.rev >= states.get(id)!.mirror.rev,
+    ),
+  )
+  // A map deleted elsewhere while holding unsent edits here is kept, with the ancestors it needs to be sent back.
+  const unsent = (id: string) => {
+    const s = states.get(id)
+    return !confirmed(id) || !!s!.queuedPush || !!s!.inFlight || local.nodes[id].world !== s!.lastPushedWorld
+  }
+  const restore = new Set<string>()
+  const kept: string[] = []
+  for (const node of Object.values(local.nodes)) {
+    if (server.has(node.id) || deleted.has(node.id) || !unsent(node.id)) continue
+    const chain: string[] = []
+    for (let id: string | null = node.id; id && !server.has(id) && local.nodes[id]; id = local.nodes[id].parentId) chain.push(id)
+    if (!chain.some((id) => gone.has(id))) continue
+    for (const id of chain) restore.add(id)
+    kept.push(node.id)
+  }
+  const redelete = ev.maps.filter((m) => deleted.has(m.id)).map((m) => m.id)
+  return {
+    kind: 'merge',
+    pull,
+    push: push.filter((id) => !restore.has(id)),
+    remove: [...gone].filter((id) => !restore.has(id)),
+    redelete,
+    restore: Object.keys(local.nodes).filter((id) => restore.has(id)),
+    kept,
+  }
 }

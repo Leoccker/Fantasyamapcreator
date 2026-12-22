@@ -18,7 +18,7 @@ describe('MapSession & resolveSafePath', () => {
 
     const w = makeWorld()
     s.setWorld(w)
-    expect(s.status()).toEqual({ hasWorld: true, filePath: null, canUndo: false, canRedo: false })
+    expect(s.status()).toEqual({ hasWorld: true, mapId: s.mapId, filePath: null, canUndo: false, canRedo: false })
 
     // No-op edit should not push history
     expect(s.edit((cur) => cur).changed).toBe(false)
@@ -142,5 +142,30 @@ describe('spatial queries', () => {
         expect(Math.hypot(m.x - loc.x, m.y - loc.y)).toBeGreaterThanOrEqual(79.9)
       }
     }
+  })
+})
+
+describe('consultas em submapa com forma', () => {
+  const base = makeWorld()
+  const region = {
+    u0: 0, v0: 0, u1: 1, v1: 1, rootSeed: 'spatial-test', rootAspect: 1.6,
+    borderDist: [0, 0, 0, 0] as [number, number, number, number], cellScale: 1, oceanEdges: [], lakeEdges: [],
+    outline: [[[0, 0, base.width / 2, 0, base.width / 2, base.height, 0, base.height]]],
+  }
+  const shaped = { ...base, params: { ...base.params, region } }
+
+  it('não lista nada fora do contorno', () => {
+    const { locations, totalMatches } = findLocations(shaped, { terrain: 'any', limit: 20, avoidOverlays: false })
+    expect(totalMatches).toBeLessThan(shaped.points.length / 2)
+    for (const l of locations) expect(l.x).toBeLessThan(base.width / 2)
+    const summary = inspectWorld(shaped)
+    expect(summary.meta.outlined).toBe(true)
+    expect(summary.meta.landPct + summary.meta.waterPct).toBeCloseTo(100, 0)
+    expect(summary.biomes.reduce((s, b) => s + b.cells, 0)).toBe(totalMatches)
+  })
+
+  it('marca amostras fora do contorno', () => {
+    expect(samplePoint(shaped, base.width - 10, 10).outsideOutline).toBe(true)
+    expect('outsideOutline' in samplePoint(shaped, 10, 10)).toBe(false)
   })
 })
