@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { generate } from './generate'
+import { createHistory } from './history'
 import { addLabel, addMarker } from './items'
-import { changedWorldKeys, type LiveWorldEvent } from './liveProtocol'
+import { changedWorldKeys, type LiveMapInfo, type LiveTreeEvent, type LiveWorldEvent } from './liveProtocol'
 import {
   applyDeltaToObject,
   applyRemoteEvent,
@@ -11,10 +12,13 @@ import {
   discardQueued,
   markApplied,
   pauseSync,
+  planTreeSync,
   queuePush,
   resumeSync,
+  type LiveSyncState,
 } from './liveSyncState'
 import { patchSettings } from './settings'
+import { createSubmapTree, insertChild } from './submapTree'
 import { parseWorldObject, serializeWorld, serializeWorldKeys, toSerializable, type World } from './world'
 
 const BASE_WORLD = generate({
@@ -326,5 +330,130 @@ describe('liveSyncState', () => {
     discardQueued(state)
     expect(resumeSync(state)).toEqual({ action: 'none' })
     expect(beginPush(state, 'tab-1')).toBeNull()
+  })
+})
+
+const world = generate({ seed: 'tree-plan', width: 600, height: 400, cellCount: 500, continents: 2, waterPct: 55, kingdoms: 1 })
+const child = generate({ seed: 'tree-child', width: 600, height: 400, cellCount: 500, continents: 2, waterPct: 55, kingdoms: 1 })
+
+const local = insertChild(createSubmapTree(world, false, createHistory(), 'root'), 'root', { id: 'a', world: child })
+const info = (id: string, rev: number): LiveMapInfo => ({ id, parentId: id === 'root' ? null : 'root', rev })
+const event = (maps: LiveMapInfo[], reason = 'open_submap', rev = 10): LiveTreeEvent => ({
+  sessionId: 's',
+  rev,
+  agentMapId: maps[0]?.id ?? null,
+  maps,
+  source: 'mcp',
+  reason,
+})
+function confirmed(rev: number, w = world): LiveSyncState {
+  const s = createLiveSyncState()
+  s.mirror = { rev, obj: {}, event: null }
+  markApplied(s, rev, w)
+  return s
+}
+const states = () => new Map([['root', confirmed(2)], ['a', confirmed(3, child)]])
+const none = new Set<string>()
+
+describe('planTreeSync', () => {
+  it('envia tudo para um servidor vazio', () => {
+    expect(planTreeSync(states(), local, none, event([], 'sync'))).toEqual({ kind: 'upload' })
+  })
+
+  it('adota outra raiz, mas espera se a nossa substituição ainda está a caminho', () => {
+    const other = [info('other', 5)]
+    expect(planTreeSync(states(), local, none, event(other))).toEqual({ kind: 'adopt', ask: false })
+    const pending = new Map([['root', createLiveSyncState()]])
+    queuePush(pending.get('root')!, world, 'browser_replace')
+    expect(planTreeSync(pending, local, none, event(other))).toEqual({ kind: 'wait' })
+    beginPush(pending.get('root')!, 'tab')
+    expect(planTreeSync(pending, local, none, event(other))).toEqual({ kind: 'wait' })
+    expect(planTreeSync(pending, local, none, event(other, 'sync'))).toEqual({ kind: 'adopt', ask: true })
+    // Enviado com sucesso: eventos seguintes valem sem perguntar.
+    completePush(pending.get('root')!, 'tab', { status: 200, response: { ok: true, rev: 9, conflict: false, sessionId: 's' } })
+    expect(planTreeSync(pending, local, none, event(other))).toEqual({ kind: 'adopt', ask: false })
+  })
+
+  it('envio que falhou ou raiz nunca obtida não travam a sincronização e perguntam antes de trocar', () => {
+    const failed = createLiveSyncState()
+    queuePush(failed, world, 'browser_replace')
+    beginPush(failed, 'tab')
+    completePush(failed, 'tab', { networkError: 'fora do ar' })
+    expect(planTreeSync(new Map([['root', failed]]), local, none, event([info('other', 5)]))).toEqual({ kind: 'adopt', ask: true })
+    expect(planTreeSync(new Map(), local, none, event([info('other', 5)]))).toEqual({ kind: 'adopt', ask: true })
+  })
+
+  it('mantém o mapa excluído no servidor que tem edições não enviadas, reenviando os pais antes', () => {
+    const [edited] = addMarker(child, 'city', 100, 100)
+    const tree = insertChild(insertChild(local, 'a', { id: 'b', world: edited }), 'root', { id: 'c', world: child })
+    const all = states().set('b', confirmed(4, child)).set('c', confirmed(5, child))
+    const maps = [info('root', 2)]
+    for (const reason of ['delete_submap', 'sync']) {
+      expect(planTreeSync(all, tree, none, event(maps, reason))).toMatchObject({
+        restore: ['a', 'b'],
+        kept: ['b'],
+        remove: ['c'],
+        push: [],
+      })
+    }
+    // Pausado: o envio na fila leva 404 antes do evento; a edição continua contando como não enviada.
+    queuePush(all.get('b')!, edited, 'browser_edit')
+    beginPush(all.get('b')!, 'tab')
+    completePush(all.get('b')!, 'tab', { status: 404, response: { ok: false, rev: 9, conflict: false } })
+    expect(planTreeSync(all, tree, none, event(maps))).toMatchObject({ restore: ['a', 'b'], kept: ['b'] })
+  })
+
+  it('submapa novo ainda não enviado sob um pai excluído não se perde', () => {
+    const tree = insertChild(local, 'a', { id: 'new', world: child })
+    expect(planTreeSync(states(), tree, none, event([info('root', 2)], 'sync'))).toMatchObject({
+      restore: ['a', 'new'],
+      kept: ['new'],
+      push: [],
+      remove: [],
+    })
+  })
+
+  it('adota quando a raiz é a mesma mas a aba não tem estado dela', () => {
+    expect(planTreeSync(new Map(), local, none, event([info('root', 2)]))).toEqual({ kind: 'adopt', ask: true })
+  })
+
+  it('busca mapas novos e desatualizados, ignorando os com envio em andamento', () => {
+    const maps = [info('root', 7), info('a', 3), info('b', 8)]
+    expect(planTreeSync(states(), local, none, event(maps))).toEqual({
+      kind: 'merge',
+      pull: [maps[0], maps[2]],
+      push: [],
+      remove: [],
+      redelete: [],
+      restore: [],
+      kept: [],
+    })
+    const busy = states()
+    busy.get('root')!.inFlight = { world, reason: 'browser_edit', baseRev: 2, sentFull: true, sessionId: 's', remoteArrived: false }
+    expect(planTreeSync(busy, local, none, event(maps))).toMatchObject({ pull: [maps[2]] })
+  })
+
+  it('só na reconexão envia o que mudou ou nunca foi confirmado, e envia em vez de buscar', () => {
+    const [edited] = addMarker(child, 'city', 100, 100)
+    const tree = insertChild(insertChild(createSubmapTree(world, false, createHistory(), 'root'), 'root', { id: 'a', world: edited }), 'root', {
+      id: 'new',
+      world: child,
+    })
+    const maps = [info('root', 2), info('a', 9)]
+    expect(planTreeSync(states(), tree, none, event(maps, 'sync'))).toMatchObject({ push: ['a', 'new'], pull: [], remove: [] })
+    expect(planTreeSync(states(), tree, none, event(maps))).toMatchObject({ push: [], pull: [maps[1]] })
+  })
+
+  it('remove o que o servidor excluiu, mas não por um evento anterior à confirmação do filho', () => {
+    const maps = [info('root', 2)]
+    expect(planTreeSync(states(), local, none, event(maps, 'delete_submap', 4))).toMatchObject({ remove: ['a'] })
+    expect(planTreeSync(states(), local, none, event(maps, 'delete_submap', 2))).toMatchObject({ remove: [] })
+    expect(planTreeSync(states(), local, none, event(maps, 'sync', 4))).toMatchObject({ push: [], remove: ['a'] })
+  })
+
+  it('reexclui o que foi excluído na aba e ainda está no servidor', () => {
+    const tree = createSubmapTree(world, false, createHistory(), 'root')
+    const maps = [info('root', 2), info('a', 3)]
+    expect(planTreeSync(states(), tree, new Set(['a']), event(maps))).toMatchObject({ pull: [], redelete: ['a'] })
   })
 })

@@ -63,6 +63,21 @@ describe('gravador SVG', () => {
     expect(out.trim().endsWith('<rect x="0" y="0" width="1" height="1" fill="#000"/>')).toBe(true) // after restore: default paint
   })
 
+  it('mapa com forma: um recorte por camada nas linhas e no conteúdo, e o fio de tinta na borda', async () => {
+    const { drawLineWork, DEFAULT_LAYERS } = await import('./draw')
+    const { drawMapContent } = await import('./decor')
+    const g = generate({ seed: 'svg', width: 600, height: 400, continents: 2, waterPct: 50, cellCount: 500, kingdoms: 1 })
+    const outline = [[[10, 10, 500, 10, 10, 390]], [[0, 0, 300, 0, 300, 300]]]
+    const w = { ...g, params: { ...g.params, region: { outline } } } as unknown as typeof g
+    const s = new SvgContext()
+    drawLineWork(asCanvas(s), w, DEFAULT_LAYERS)
+    drawMapContent(asCanvas(s), w, { layers: DEFAULT_LAYERS, textReady: true, pad: 0 } as Parameters<typeof drawMapContent>[2])
+    const triangle = 'M10 10L500 10L10 390Z'
+    expect(s.defsXml().split(triangle).length - 1).toBe(2) // line work + map content
+    expect(s.body()).toContain(`<path d="${triangle}" fill="none" stroke="${PARCHMENT.ink}" stroke-width="3"`)
+    expect(tags(s.body(), /<g /g)).toBe(tags(s.body(), /<\/g>/g))
+  })
+
   it('o mapa inteiro (linhas, marcadores, rótulos, grade, escala, rosa e moldura) grava sem NaN e com grupos fechados', async () => {
     const { drawLineWork, DEFAULT_LAYERS } = await import('./draw')
     const { drawAnnotations } = await import('./decor')

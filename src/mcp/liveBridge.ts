@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { SEL_TYPES, type Sel } from '../core/items'
 import {
   changedWorldKeys,
+  type LiveTreeEvent,
   WORLD_KEY_SET,
   type LiveHealthResponse,
   type LivePushRequest,
@@ -14,10 +15,11 @@ import {
   type LiveViewRecord,
   type LiveWorldEvent,
 } from '../core/liveProtocol'
-import { parseWorld, parseWorldObject, serializeWorld, serializeWorldKeys, toSerializable, type World } from '../core/world'
+import { matchesWorldIdentity } from '../core/submapTree'
+import { parseWorld, parseWorldObject, serializeWorld, serializeWorldKeys, toSerializable } from '../core/world'
 import { LAYERS } from '../render/draw'
 import { instanceFile, LIVE_REGISTRY_DIR, readInstance, type LiveInstance } from './liveRegistry'
-import type { MapSession, SessionChangeEvent } from './session'
+import { BROWSER_REPLACE_REASONS, type MapSession, type SessionChangeEvent, type SessionExternalMeta } from './session'
 
 export const DEFAULT_LIVE_PORT = 4175
 export const DEFAULT_APP_URL = 'http://localhost:5173'
@@ -27,6 +29,7 @@ const MAX_VIEW_CLIENTS = 16
 const HEARTBEAT_MS = 25_000
 const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i
 const SEL_TYPE_SET = new Set<string>(SEL_TYPES)
+const MAP_ID = /^map-[a-z0-9]{1,32}$/
 
 export interface LiveBridgeStartOptions {
   /** Preferred localhost port (default 4175). Pass 0 for an OS-assigned ephemeral port. */
@@ -55,6 +58,8 @@ interface SseClient {
   res: ServerResponse
   clientId?: string
   supportsDelta: boolean
+  /** Conhece a árvore de submapas (`tree=1`); abas antigas só recebem o mapa do agente. */
+  tree: boolean
 }
 
 /** Confirma via /health que o dono registrado da porta é mesmo um bridge nosso respondendo. */
@@ -127,7 +132,26 @@ export function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): P
   })
 }
 
-function parseViewPayload(raw: unknown): { clientId: string; selection: Sel | null; layers: Record<string, boolean>; mapRev?: number } {
+/** O editor é um cliente não confiável no modo hospedado: ids e recortes são validados aqui. */
+function parseMapId(raw: unknown, field = 'mapId'): string {
+  if (typeof raw !== 'string' || !MAP_ID.test(raw)) throw new Error(`Campo \`${field}\` inválido.`)
+  return raw
+}
+
+function parseNode(raw: unknown): SessionExternalMeta['node'] {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'object' || raw === null) throw new Error('Campo `node` deve ser um objeto.')
+  const o = raw as Record<string, unknown>
+  const parentId = o.parentId === null ? null : parseMapId(o.parentId, 'node.parentId')
+  if (o.crop === undefined) return { parentId }
+  const { minX, minY, maxX, maxY } = (typeof o.crop === 'object' && o.crop !== null ? o.crop : {}) as Record<string, unknown>
+  if (![minX, minY, maxX, maxY].every(Number.isFinite) || (maxX as number) <= (minX as number) || (maxY as number) <= (minY as number)) {
+    throw new Error('Campo `node.crop` deve ser um retângulo válido.')
+  }
+  return { parentId, crop: { minX, minY, maxX, maxY } as NonNullable<SessionExternalMeta['node']>['crop'] }
+}
+
+function parseViewPayload(raw: unknown): { clientId: string; selection: Sel | null; layers: Record<string, boolean>; mapRev?: number; mapId?: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new Error('Corpo da requisição deve ser um objeto JSON.')
   }
@@ -180,7 +204,9 @@ function parseViewPayload(raw: unknown): { clientId: string; selection: Sel | nu
     mapRev = o.mapRev
   }
 
-  return { clientId, selection, layers, mapRev }
+  const mapId = o.mapId === undefined ? undefined : parseMapId(o.mapId)
+
+  return { clientId, selection, layers, mapRev, mapId }
 }
 
 export class LiveBridge {
@@ -194,7 +220,6 @@ export class LiveBridge {
   private activeAppUrl: string
   private discoveryPath: string | null = null
   private onProcessExit: (() => void) | null = null
-  private lastSent: { rev: number; world: World } | null = null
   private mapBaseRev = 0
   private views = new Map<string, LiveViewRecord>()
   /** Prefixo público (ex.: `/mcp-live/<chave>`) quando o bridge é servido por um servidor HTTP externo (modo hospedado). */
@@ -243,7 +268,30 @@ export class LiveBridge {
     return latest ? { ...latest, layers: { ...latest.layers } } : null
   }
 
+  /** Abas mostrando o mapa; as antigas acompanham sempre o do agente. */
+  tabsOn(mapId: string): number {
+    let count = 0
+    for (const client of this.clients) {
+      const shown = client.tree ? this.views.get(client.clientId ?? '')?.mapId : this.session.mapId
+      if (shown === mapId) count++
+    }
+    return count
+  }
+
+  private onOtherMap(view: LiveViewRecord | undefined): boolean {
+    return view?.mapId !== undefined && view.mapId !== this.session.mapId
+  }
+
+  /** Revisão do conteúdo que uma aba antiga deve ter: a do mapa do agente, ou a da última troca de mapa. */
+  private agentRev(): number {
+    const { mapId } = this.session
+    return mapId ? Math.max(this.session.nodeRev(mapId), this.mapBaseRev) : this.session.rev
+  }
+
   isViewForCurrentMap(view: LiveViewRecord): boolean {
+    if (view.mapId !== undefined) {
+      return this.session.worldOf(view.mapId) !== undefined && (view.mapRev === undefined || view.mapRev <= this.session.rev)
+    }
     if (view.mapRev === undefined) return true
     return view.mapRev >= this.mapBaseRev && view.mapRev <= this.session.rev
   }
@@ -251,6 +299,7 @@ export class LiveBridge {
   sendView(ev: Omit<LiveViewEvent, 'sessionId'>): number {
     const payload: LiveViewEvent = {
       sessionId: this.session.id,
+      ...(this.session.mapId ? { mapId: this.session.mapId } : {}),
       ...(ev.targetClientId !== undefined ? { targetClientId: ev.targetClientId } : {}),
       ...(ev.selection !== undefined ? { selection: ev.selection } : {}),
       ...(ev.layers !== undefined ? { layers: ev.layers } : {}),
@@ -264,16 +313,18 @@ export class LiveBridge {
       }
       if (ev.targetClientId && client.clientId !== ev.targetClientId) continue
       client.res.write(frame)
-      delivered++
+      // Uma seleção não vale para abas em outro mapa (elas a ignoram).
+      if (ev.selection === undefined || !this.onOtherMap(this.views.get(client.clientId ?? ''))) delivered++
     }
 
     const now = Date.now()
     const patchView = (cid: string, existing: LiveViewRecord) => {
+      const selection = this.onOtherMap(existing) ? undefined : ev.selection
       this.views.set(cid, {
         ...existing,
-        selection: ev.selection !== undefined ? ev.selection : existing.selection,
+        selection: selection !== undefined ? selection : existing.selection,
         layers: ev.layers !== undefined ? { ...existing.layers, ...ev.layers } : existing.layers,
-        ...(ev.selection !== undefined ? { mapRev: this.session.rev } : {}),
+        ...(selection !== undefined ? { mapRev: this.session.rev } : {}),
         updatedAt: now,
       })
     }
@@ -360,7 +411,6 @@ export class LiveBridge {
 
   private activate(): void {
     this.mapBaseRev = this.session.world ? this.session.rev : 0
-    this.lastSent = null
     this.unsubSession = this.session.onChange((ev) => this.onSessionChange(ev))
     this.heartbeat = setInterval(() => {
       for (const client of [...this.clients]) {
@@ -444,7 +494,6 @@ export class LiveBridge {
     this.clients.clear()
     this.clientWaiters.clear()
     this.views.clear()
-    this.lastSent = null
 
     const srv = this.server
     this.server = null
@@ -468,9 +517,6 @@ export class LiveBridge {
       }
       if (!stillConnected) this.views.delete(client.clientId)
     }
-    if (this.clients.size === 0) {
-      this.lastSent = null
-    }
   }
 
   private setViewRecord(record: LiveViewRecord): void {
@@ -488,10 +534,23 @@ export class LiveBridge {
     this.views.set(record.clientId, record)
   }
 
+  private treeEvent(source: 'mcp' | 'browser', reason: string, clientId?: string): LiveTreeEvent {
+    return {
+      sessionId: this.session.id,
+      rev: this.session.rev,
+      agentMapId: this.session.mapId,
+      maps: this.session.mapInfos(),
+      source,
+      clientId,
+      reason,
+    }
+  }
+
   private onSessionChange(ev: SessionChangeEvent): void {
     if (ev.replaced) {
       this.mapBaseRev = ev.rev
       for (const [cid, view] of this.views) {
+        if (view.mapId !== undefined) continue // quem informa o mapa não muda de mapa com o agente
         if (ev.reason === 'browser_sync' && ev.clientId && ev.clientId === cid) {
           this.views.set(cid, { ...view, mapRev: ev.rev })
         } else if (view.selection !== null) {
@@ -500,87 +559,47 @@ export class LiveBridge {
       }
     }
 
-    if (this.clients.size === 0) {
-      this.lastSent = null
-      return
+    const { prev } = ev
+    const canDelta =
+      !!prev && !ev.replaced && ev.world.points === prev.world.points && ev.world.width === prev.world.width && ev.world.height === prev.world.height
+    const frames = new Map<string, string>()
+    const frame = (key: string, event: string, build: () => unknown): string => {
+      let cached = frames.get(key)
+      if (cached === undefined) {
+        cached = `event: ${event}\ndata: ${JSON.stringify(build())}\n\n`
+        frames.set(key, cached)
+      }
+      return cached
     }
+    const worldEvent = (baseRev: number | null): LiveWorldEvent => ({
+      rev: ev.rev,
+      baseRev,
+      sessionId: this.session.id,
+      source: ev.source,
+      clientId: ev.clientId,
+      reason: ev.reason,
+      replaced: ev.replaced,
+      mapId: ev.mapId,
+      ...(baseRev === null
+        ? { worldJson: serializeWorld(ev.world) }
+        : { worldJson: null, delta: { set: serializeWorldKeys(ev.world, changedWorldKeys(prev!.world, ev.world)) } }),
+      highlights: ev.highlights,
+    })
 
-    const prevSent = this.lastSent
-    const mustSendFull =
-      ev.replaced ||
-      !prevSent ||
-      prevSent.rev !== ev.rev - 1 ||
-      ev.world.points !== prevSent.world.points ||
-      ev.world.width !== prevSent.world.width ||
-      ev.world.height !== prevSent.world.height
-
-    if (mustSendFull) {
-      const payload: LiveWorldEvent = {
-        rev: ev.rev,
-        baseRev: null,
-        sessionId: this.session.id,
-        source: ev.source,
-        clientId: ev.clientId,
-        reason: ev.reason,
-        replaced: ev.replaced,
-        worldJson: serializeWorld(ev.world),
-        highlights: ev.highlights,
+    for (const client of [...this.clients]) {
+      if (client.res.writableEnded) {
+        this.removeClient(client)
+        continue
       }
-      const frame = `event: world\ndata: ${JSON.stringify(payload)}\n\n`
-      for (const client of [...this.clients]) {
-        if (client.res.writableEnded) {
-          this.removeClient(client)
-          continue
-        }
-        client.res.write(frame)
+      if (client.tree && ev.tree) {
+        client.res.write(frame('tree', 'tree', () => this.treeEvent(ev.source, ev.reason, ev.clientId)))
+        continue
       }
-    } else {
-      const keys = changedWorldKeys(prevSent.world, ev.world)
-      let deltaFrame: string | null = null
-      let fullFrame: string | null = null
-      for (const client of [...this.clients]) {
-        if (client.res.writableEnded) {
-          this.removeClient(client)
-          continue
-        }
-        if (client.supportsDelta) {
-          if (deltaFrame === null) {
-            const deltaPayload: LiveWorldEvent = {
-              rev: ev.rev,
-              baseRev: prevSent.rev,
-              sessionId: this.session.id,
-              source: ev.source,
-              clientId: ev.clientId,
-              reason: ev.reason,
-              replaced: false,
-              worldJson: null,
-              delta: { set: serializeWorldKeys(ev.world, keys) },
-              highlights: ev.highlights,
-            }
-            deltaFrame = `event: world\ndata: ${JSON.stringify(deltaPayload)}\n\n`
-          }
-          client.res.write(deltaFrame)
-        } else {
-          if (fullFrame === null) {
-            const fullPayload: LiveWorldEvent = {
-              rev: ev.rev,
-              baseRev: null,
-              sessionId: this.session.id,
-              source: ev.source,
-              clientId: ev.clientId,
-              reason: ev.reason,
-              replaced: false,
-              worldJson: serializeWorld(ev.world),
-              highlights: ev.highlights,
-            }
-            fullFrame = `event: world\ndata: ${JSON.stringify(fullPayload)}\n\n`
-          }
-          client.res.write(fullFrame)
-        }
-      }
+      if (!client.tree && ev.mapId !== this.session.mapId) continue
+      // A aba antiga pode ter recebido este mapa numa troca, com revisão maior que a do conteúdo.
+      const baseRev = client.supportsDelta && canDelta ? (client.tree ? prev!.rev : Math.max(prev!.rev, this.mapBaseRev)) : null
+      client.res.write(frame(`world:${baseRev}`, 'world', () => worldEvent(baseRev)))
     }
-
-    this.lastSent = this.clients.size > 0 ? { rev: ev.rev, world: ev.world } : null
   }
 
   private applyCors(req: IncomingMessage, res: ServerResponse): void {
@@ -642,14 +661,22 @@ export class LiveBridge {
     }
 
     if (req.method === 'GET' && path === '/world') {
+      const asked = url.searchParams.get('mapId')
+      const world = asked === null ? this.session.world : this.session.worldOf(asked)
+      if (world === undefined) {
+        sendJson(res, 404, { ok: false, sessionId: this.session.id, error: 'Este submapa não existe mais no servidor.' })
+        return
+      }
+      const mapId = asked ?? this.session.mapId
       const payload: LiveWorldEvent = {
-        rev: this.session.rev,
+        rev: asked === null ? this.agentRev() : this.session.nodeRev(asked),
         baseRev: null,
         sessionId: this.session.id,
         source: 'mcp',
         reason: 'resync',
         replaced: false,
-        worldJson: this.session.world ? serializeWorld(this.session.world) : null,
+        ...(mapId ? { mapId } : {}),
+        worldJson: world ? serializeWorld(world) : null,
       }
       sendJson(res, 200, payload)
       return
@@ -671,23 +698,25 @@ export class LiveBridge {
       const rawClientId = url.searchParams.get('clientId')?.trim()
       const clientId = rawClientId && rawClientId.length <= 100 ? rawClientId : undefined
       const supportsDelta = url.searchParams.get('delta') === '1'
-      const client: SseClient = { res, clientId, supportsDelta }
+      const client: SseClient = { res, clientId, supportsDelta, tree: url.searchParams.get('tree') === '1' }
       this.clients.add(client)
       for (const notify of [...this.clientWaiters]) notify()
 
-      const initial: LiveWorldEvent = {
-        rev: this.session.rev,
-        baseRev: null,
-        sessionId: this.session.id,
-        source: 'mcp',
-        reason: 'sync',
-        replaced: true,
-        worldJson: this.session.world ? serializeWorld(this.session.world) : null,
+      if (client.tree) {
+        res.write(`event: tree\ndata: ${JSON.stringify(this.treeEvent('mcp', 'sync'))}\n\n`)
+      } else {
+        const initial: LiveWorldEvent = {
+          rev: this.agentRev(),
+          baseRev: null,
+          sessionId: this.session.id,
+          source: 'mcp',
+          reason: 'sync',
+          replaced: true,
+          ...(this.session.mapId ? { mapId: this.session.mapId } : {}),
+          worldJson: this.session.world ? serializeWorld(this.session.world) : null,
+        }
+        res.write(`event: world\ndata: ${JSON.stringify(initial)}\n\n`)
       }
-      if (this.session.world) {
-        this.lastSent = { rev: this.session.rev, world: this.session.world }
-      }
-      res.write(`event: world\ndata: ${JSON.stringify(initial)}\n\n`)
 
       req.on('close', () => {
         this.removeClient(client)
@@ -714,74 +743,93 @@ export class LiveBridge {
 
         const clientId = typeof body.clientId === 'string' ? body.clientId : undefined
         const reason = typeof body.reason === 'string' ? body.reason : 'browser_edit'
+        const mapId = body.mapId === undefined ? undefined : parseMapId(body.mapId)
+        const node = mapId === undefined ? undefined : parseNode(body.node)
+        const sessionMismatch = typeof body.sessionId === 'string' && body.sessionId !== this.session.id
+        const fail = (status: number, error: string, extra: { conflict?: boolean; needFull?: boolean } = {}) =>
+          sendJson(res, status, {
+            ok: false,
+            rev: this.session.rev,
+            conflict: false,
+            sessionId: this.session.id,
+            error,
+            ...extra,
+          } satisfies LivePushResponse)
 
+        // Com `mapId`, ids de outra sessão não valem nada aqui: recusa sem pedir o mapa completo.
+        if (mapId !== undefined && sessionMismatch) {
+          fail(409, 'Sessão MCP mudou; reconecte o editor.', { conflict: true })
+          return
+        }
+        const current = (mapId === undefined ? this.session.world : this.session.worldOf(mapId)) ?? null
+        const currentRev = mapId === undefined ? this.agentRev() : this.session.nodeRev(mapId)
+        const stale = (base: number) =>
+          mapId === undefined ? base < currentRev || base > this.session.rev : base !== currentRev
+        const insertable = node !== undefined && (node.parentId === null || this.session.worldOf(node.parentId) !== undefined)
+        if (mapId !== undefined && !current && (hasDelta || !insertable)) {
+          fail(404, 'Este submapa não existe mais no servidor.')
+          return
+        }
+
+        let parsed
         if (hasDelta) {
-          if (typeof body.sessionId === 'string' && body.sessionId !== this.session.id) {
-            sendJson(res, 409, {
-              ok: false,
-              rev: this.session.rev,
-              conflict: true,
-              needFull: true,
-              sessionId: this.session.id,
-              error: 'Sessão MCP mudou; reenvie o mapa completo.',
-            } satisfies LivePushResponse)
+          if (sessionMismatch) {
+            fail(409, 'Sessão MCP mudou; reenvie o mapa completo.', { conflict: true, needFull: true })
             return
           }
-          if (!this.session.world || typeof body.baseRev !== 'number' || body.baseRev !== this.session.rev) {
-            sendJson(res, 409, {
-              ok: false,
-              rev: this.session.rev,
-              conflict: true,
-              needFull: true,
-              sessionId: this.session.id,
-              error: 'Revisão base desatualizada para delta; reenvie o mapa completo.',
-            } satisfies LivePushResponse)
+          if (!current || typeof body.baseRev !== 'number' || stale(body.baseRev)) {
+            fail(409, 'Revisão base desatualizada para delta; reenvie o mapa completo.', { conflict: true, needFull: true })
             return
           }
           const rawSet = body.delta?.set
           if (typeof rawSet !== 'object' || rawSet === null || Array.isArray(rawSet)) {
-            sendJson(res, 400, {
-              ok: false,
-              rev: this.session.rev,
-              conflict: false,
-              sessionId: this.session.id,
-              error: 'Campo `delta.set` deve ser um objeto.',
-            } satisfies LivePushResponse)
+            fail(400, 'Campo `delta.set` deve ser um objeto.')
             return
           }
           const safeSet: Record<string, unknown> = Object.create(null)
           for (const k of Object.keys(rawSet)) {
             if (!Object.hasOwn(rawSet, k) || !WORLD_KEY_SET.has(k)) {
-              sendJson(res, 400, {
-                ok: false,
-                rev: this.session.rev,
-                conflict: false,
-                sessionId: this.session.id,
-                error: `Chave inválida no delta: ${k}.`,
-              } satisfies LivePushResponse)
+              fail(400, `Chave inválida no delta: ${k}.`)
               return
             }
             safeSet[k] = (rawSet as Record<string, unknown>)[k]
           }
-          const mergedObj = { ...toSerializable(this.session.world), ...safeSet }
-          const parsed = parseWorldObject(mergedObj)
-          const applied = this.session.applyExternal(parsed, { source: 'browser', clientId, reason })
-          const resp: LivePushResponse = { ok: true, rev: applied.rev, conflict: false, sessionId: this.session.id }
-          sendJson(res, 200, resp)
-          return
+          parsed = parseWorldObject({ ...toSerializable(current), ...safeSet })
+        } else {
+          parsed = parseWorld(body.worldJson!)
         }
 
-        const parsed = parseWorld(body.worldJson!)
-        const prevRev = this.session.rev
-        const sessionMismatch = typeof body.sessionId === 'string' && body.sessionId !== this.session.id
-        const conflict = sessionMismatch || (typeof body.baseRev === 'number' && body.baseRev !== prevRev)
-        const applied = this.session.applyExternal(parsed, { source: 'browser', clientId, reason })
+        // Aba antiga (sem `mapId`) que ficou em outro mapa não pode sobrescrever o do agente.
+        if (mapId === undefined && current && !BROWSER_REPLACE_REASONS.has(reason) && !matchesWorldIdentity(parsed, current)) {
+          fail(409, 'Recarregue a aba do editor para usar submapas.', { conflict: true })
+          return
+        }
+        const conflict =
+          !hasDelta && (sessionMismatch || (!!current && typeof body.baseRev === 'number' && stale(body.baseRev)))
+        const applied = this.session.applyExternal(parsed, { source: 'browser', clientId, reason, mapId, node })
         const resp: LivePushResponse = { ok: true, rev: applied.rev, conflict, sessionId: this.session.id }
         sendJson(res, 200, resp)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         const resp: LivePushResponse = { ok: false, rev: this.session.rev, conflict: false, sessionId: this.session.id, error: message }
         sendJson(res, 400, resp)
+      }
+      return
+    }
+
+    if (req.method === 'POST' && path === '/delete') {
+      try {
+        const body = (await readJsonBody(req, MAX_VIEW_BODY_BYTES)) as { mapId?: unknown; clientId?: unknown }
+        const mapId = parseMapId(body.mapId)
+        // Idempotente: o mapa pode já ter sido excluído por outra aba ou pelo agente.
+        if (this.session.worldOf(mapId)) {
+          const clientId = typeof body.clientId === 'string' ? body.clientId : undefined
+          this.session.deleteMap(mapId, { source: 'browser', clientId, reason: 'browser_delete' })
+        }
+        sendJson(res, 200, { ok: true, rev: this.session.rev, conflict: false, sessionId: this.session.id } satisfies LivePushResponse)
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err)
+        sendJson(res, 400, { ok: false, rev: this.session.rev, conflict: false, sessionId: this.session.id, error } satisfies LivePushResponse)
       }
       return
     }
@@ -795,6 +843,7 @@ export class LiveBridge {
           selection: parsed.selection,
           layers: parsed.layers,
           ...(parsed.mapRev !== undefined ? { mapRev: parsed.mapRev } : {}),
+          ...(parsed.mapId !== undefined ? { mapId: parsed.mapId } : {}),
           updatedAt: Date.now(),
         })
         sendJson(res, 200, { ok: true, sessionId: this.session.id })

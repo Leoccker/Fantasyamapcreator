@@ -4,6 +4,7 @@ import { cellsInRadius, commitSession, drainFresh, previewSession, startSession,
 import { generate } from './generate'
 import { createHistory } from './history'
 import { getMesh } from './mesh'
+import { shapeCells } from './shape'
 import { ELEVATION_DECIMALS, parseWorld, round, serializeWorld, type World } from './world'
 
 const w = generate({ seed: 'pincel', width: 800, height: 500, continents: 2, waterPct: 50, cellCount: 3000 })
@@ -240,5 +241,33 @@ describe('prévia do traço', () => {
     const p = previewSession(s)!
     expect(s.elevation[coastSea]).toBeGreaterThanOrEqual(k.seaLevel)
     expect(isWaterBiome(p.biome[coastSea])).toBe(false)
+  })
+})
+
+describe('pincel em submapa com forma', () => {
+  const region = {
+    u0: 0, v0: 0, u1: 1, v1: 1, rootSeed: 'pincel', rootAspect: 1.6,
+    borderDist: [0, 0, 0, 0] as [number, number, number, number], cellScale: 1, oceanEdges: [], lakeEdges: [],
+    outline: [[[0, 0, 400, 0, 400, 500, 0, 500]]],
+  }
+  const shaped: World = { ...w, params: { ...w.params, region } }
+  const cells = shapeCells(shaped)!
+
+  it('não faz nada fora do contorno', () => {
+    const out = stroke(shaped, 'raise', [[700, 250]])
+    expect(commitSession(out)).toBeNull()
+  })
+
+  it('mantém só rios com trecho dentro e esculpe apenas células do contorno', () => {
+    const session = stroke(shaped, 'raise', [[380, 250], [460, 250]])
+    for (const i of session.touched) expect(cells[i]).toBeGreaterThan(0)
+    for (const r of commitSession(session)!.rivers) expect(r.cells.some((c) => cells[c] === 2)).toBe(true)
+  })
+
+  it('não descarta rio desenhado à mão fora do contorno', () => {
+    const outside = [...cells.keys()].find((i) => !cells[i] && !isWaterBiome(w.biome[i]) && !isWaterBiome(w.biome[mesh.nIdx[mesh.nOff[i]]]))!
+    const hand = { id: 9999, cells: [outside, mesh.nIdx[mesh.nOff[outside]]], flow: [5, 5] }
+    const session = stroke({ ...shaped, rivers: [...shaped.rivers, hand] }, 'raise', [[380, 250]])
+    expect(commitSession(session)!.rivers.some((r) => r.id === hand.id)).toBe(true)
   })
 })

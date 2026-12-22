@@ -14,6 +14,7 @@ import {
   ZOOM_MAX,
   ZOOM_MIN,
 } from './view'
+import type { World } from '../core/world'
 
 const [W, H, cw, ch] = [1600, 1000, 900, 700]
 
@@ -147,6 +148,29 @@ describe('matemática de câmera entre mapa pai e submapa filho', () => {
         submaps: [{ id: 'a', crop, world: child }],
       }),
     ).toBeNull()
+  })
+
+  it('decideSemanticZoom não entra num submapa com forma a partir do pergaminho em branco', () => {
+    const crop = { minX: 300, minY: 180, maxX: 700, maxY: 430 }
+    const [w, h] = [child.width, child.height]
+    // Triângulo na metade superior esquerda do filho.
+    const outline = [[[0, 0, w, 0, 0, h]]]
+    const shaped = { width: w, height: h, params: { region: { outline } } as unknown as World['params'] }
+    const at = (x: number, y: number) =>
+      decideSemanticZoom({
+        factor: 1.2,
+        view: centerOn(HOME, parent.width, parent.height, padParent, cw, ch, x, y, 4),
+        world: parent,
+        pad: padParent,
+        frameOn: true,
+        cssW: cw,
+        cssH: ch,
+        px: cw / 2,
+        py: ch / 2,
+        submaps: [{ id: 'shaped', crop, world: shaped }],
+      })
+    expect(at(660, 400)).toBeNull()
+    expect(at(360, 220)?.kind).toBe('enter')
   })
 
   it('decideSemanticZoom respeita limiares de histerese, ZOOM_MAX em ilhas pequenas e menor área em sobreposição', () => {

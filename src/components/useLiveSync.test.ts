@@ -40,9 +40,9 @@ const deltaEvent = (prev: World, next: World, rev: number, baseRev: number): Liv
 })
 
 describe('useLiveSync state & stream helpers', () => {
-  it('builds SSE URL with token, delta=1, and clientId', () => {
+  it('builds SSE URL with token, delta=1, tree=1, and clientId', () => {
     const url = buildLiveStreamUrl('http://127.0.0.1:4175/', 'tok+1', 'tab-abc')
-    expect(url).toBe('http://127.0.0.1:4175/events?token=tok%2B1&delta=1&clientId=tab-abc')
+    expect(url).toBe('http://127.0.0.1:4175/events?token=tok%2B1&delta=1&tree=1&clientId=tab-abc')
   })
 
   it('pushes local edits on resume, drops held-back remote updates, and keeps pre-pause uiRev for conflict detection', () => {

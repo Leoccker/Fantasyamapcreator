@@ -81,7 +81,6 @@ describe('liveProtocol', () => {
     expect(describeLiveReason('manage_icons')).toContain('ícones')
     expect(describeLiveReason('create_submap')).toContain('submapa')
     expect(describeLiveReason('browser_submap')).toContain('Submapa')
-    expect(describeLiveReason('browser_return_parent')).toContain('mapa pai')
     expect(describeLiveReason('browser_undo')).toContain('desfeita')
     expect(describeLiveReason('browser_redo')).toContain('refeita')
     expect(describeLiveReason('browser_replace')).toContain('Novo mapa')
@@ -119,5 +118,14 @@ describe('liveProtocol', () => {
     deserialized.params.region!.oceanEdges[0].to = 0.8
     const changed = reuseUnchangedWorldData(withRegion, deserialized)
     expect(changed.params).not.toBe(withRegion.params)
+
+    const shaped = (x: number) => ({
+      ...withRegion,
+      params: { ...withRegion.params, region: { ...withRegion.params.region, outline: [[[0, 0, x, 0, 0, 10]]] } },
+    })
+    const a = shaped(10)
+    expect(reuseUnchangedWorldData(a, parseWorld(serializeWorld(a))).params).toBe(a.params)
+    expect(reuseUnchangedWorldData(a, shaped(20)).params).not.toBe(a.params)
+    expect(reuseUnchangedWorldData(withRegion, a).params).not.toBe(withRegion.params)
   })
 })

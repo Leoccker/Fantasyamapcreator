@@ -7,6 +7,7 @@ import { clamp01 } from './math'
 import { settleStates, shrinkState } from './kingdoms'
 import { getMesh, type Mesh } from './mesh'
 import { mergeDerivedRivers, type RiverWidth } from './rivers'
+import { shapeCells } from './shape'
 import { ELEVATION_DECIMALS, round, type MarkerKind, type RouteKind, type World } from './world'
 
 export type BrushTool = 'raise' | 'lower' | 'smooth' | 'biome' | 'kingdom'
@@ -118,7 +119,9 @@ function touch(s: BrushSession, i: number) {
 
 function dab(s: BrushSession, x: number, y: number, b: Brush): void {
   const mesh = getMesh(s.base)
-  const hits = cellsInRadius(mesh, s.base.points, x, y, b.radius)
+  const inside = shapeCells(s.base) // fora do contorno do submapa o pincel não faz nada
+  const all = cellsInRadius(mesh, s.base.points, x, y, b.radius)
+  const hits = inside ? all.filter(([i]) => inside[i]) : all
   const e = s.elevation
   if (s.tool === 'kingdom') {
     // A kingdom that no longer exists (after "Gerar reinos" or undo) would make the saved file unloadable.
@@ -242,7 +245,10 @@ export function commitSession(s: BrushSession): World | null {
     climate: base.params.climate,
     region: base.params.region,
   })
-  const rivers = mergeDerivedRivers(base.rivers, features.biome, features.rivers)
+  const inside = shapeCells(base)
+  const merged = mergeDerivedRivers(base.rivers, features.biome, features.rivers)
+  // Rio desenhado à mão nunca é descartado, mesmo fora do contorno.
+  const rivers = inside ? merged.filter((r) => !r.auto || r.cells.some((c) => inside[c] === 2)) : merged
   const stateId = Uint16Array.from(base.stateId)
   settleStates(stateId, features.biome, { biome: base.biome, mesh: getMesh(base) })
   return { ...base, elevation, biome: features.biome, rivers, stateId }

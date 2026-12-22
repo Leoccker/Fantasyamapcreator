@@ -248,3 +248,18 @@ describe('generatePlaces (geração automática de todos os tipos de lugares)', 
     expect(ms).toBeLessThan(1500)
   })
 })
+
+describe('generatePlaces em submapa com forma', () => {
+  const region = {
+    u0: 0, v0: 0, u1: 1, v1: 1, rootSeed: 'lugares-med', rootAspect: 1.6,
+    borderDist: [0, 0, 0, 0] as [number, number, number, number], cellScale: 1, oceanEdges: [], lakeEdges: [],
+    outline: [[[0, 0, 700, 0, 700, 1000, 0, 1000]]],
+  }
+
+  it('não cria lugares fora do contorno', () => {
+    const base = generate({ ...medium, kingdoms: 0 })
+    const out = generatePlaces({ ...base, markers: [], params: { ...base.params, region } }, { density: 'high' })
+    expect(out.markers.length).toBeGreaterThan(0)
+    for (const m of out.markers) expect(m.x).toBeLessThanOrEqual(700)
+  })
+})

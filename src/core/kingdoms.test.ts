@@ -5,6 +5,7 @@ import { generate } from './generate'
 import { addMarker, hasHandEdits } from './items'
 import { generateKingdoms, settleStates, shrinkState } from './kingdoms'
 import { getMesh } from './mesh'
+import { shapeCells } from './shape'
 
 const input = { seed: 'reinos', width: 800, height: 500, continents: 3, waterPct: 50, cellCount: 4000 }
 const w = generate({ ...input, kingdoms: 5 })
@@ -207,5 +208,22 @@ describe('shrinkState (encolher um reino)', () => {
   it('só tira células do reino escolhido; reino 0 não faz nada', () => {
     expect(shrink([2, 3, 1, 2], [1, 2], 1).ids).toEqual([2, 3, 2, 2])
     expect(shrink([2, 1, 2], [1], 0)).toEqual({ ids: [2, 1, 2], changed: [] })
+  })
+})
+
+describe('reinos em submapa com forma', () => {
+  const region = {
+    u0: 0, v0: 0, u1: 1, v1: 1, rootSeed: 'reinos', rootAspect: 1.6,
+    borderDist: [0, 0, 0, 0] as [number, number, number, number], cellScale: 1, oceanEdges: [], lakeEdges: [],
+    outline: [[[0, 0, 400, 0, 400, 500, 0, 500]]],
+  }
+  const shaped = { ...plain, params: { ...plain.params, region } }
+
+  it('não cria território, lugares nem rótulos fora do contorno', () => {
+    const out = generateKingdoms(shaped, 4)
+    const cells = shapeCells(shaped)!
+    expect(out.states.length).toBeGreaterThan(0)
+    for (let i = 0; i < cells.length; i++) if (!cells[i]) expect(out.stateId[i]).toBe(0)
+    for (const p of [...out.markers, ...out.labels]) expect(p.x).toBeLessThanOrEqual(400)
   })
 })

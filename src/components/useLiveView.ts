@@ -7,10 +7,10 @@ import { LAYER_IDS, type LayerId, type Layers } from '../render/draw'
 
 const VIEW_DEBOUNCE_MS = 150
 
-function viewSignature(selection: Sel | null, layers: Layers): string {
+function viewSignature(mapId: string, selection: Sel | null, layers: Layers): string {
   const selPart = selection ? `${selection.type}:${selection.id}` : 'null'
   const layersPart = LAYER_IDS.map((k) => (layers[k] ? '1' : '0')).join('')
-  return `${selPart}|${layersPart}`
+  return `${mapId}|${selPart}|${layersPart}`
 }
 
 function extractValidLayerPatch(raw: Record<string, boolean> | undefined): Partial<Layers> | null {
@@ -28,6 +28,8 @@ function extractValidLayerPatch(raw: Record<string, boolean> | undefined): Parti
 
 export interface UseLiveViewOptions {
   worldRef: RefObject<World>
+  /** Mapa mostrado na aba. */
+  mapId: string
   selection: Sel | null
   layers: Layers
   connected: boolean
@@ -42,6 +44,7 @@ export interface UseLiveViewOptions {
  */
 export function useLiveView({
   worldRef,
+  mapId,
   selection,
   layers,
   connected,
@@ -51,12 +54,14 @@ export function useLiveView({
 }: UseLiveViewOptions): (event: LiveViewEvent) => void {
   const selectionRef = useRef<Sel | null>(selection)
   selectionRef.current = selection
+  const mapIdRef = useRef(mapId)
+  mapIdRef.current = mapId
   const layersRef = useRef<Layers>(layers)
   layersRef.current = layers
   const suppressNextPushRef = useRef(false)
   const wasConnectedRef = useRef(false)
 
-  const sig = viewSignature(selection, layers)
+  const sig = viewSignature(mapId, selection, layers)
 
   useEffect(() => {
     if (!connected) {
@@ -73,12 +78,12 @@ export function useLiveView({
     suppressNextPushRef.current = false
 
     if (justConnected) {
-      pushView({ selection: selectionRef.current, layers: layersRef.current })
+      pushView({ mapId: mapIdRef.current, selection: selectionRef.current, layers: layersRef.current })
       return
     }
 
     const timer = setTimeout(() => {
-      pushView({ selection: selectionRef.current, layers: layersRef.current })
+      pushView({ mapId: mapIdRef.current, selection: selectionRef.current, layers: layersRef.current })
     }, VIEW_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [connected, sig, pushView])
@@ -87,15 +92,17 @@ export function useLiveView({
     (ev: LiveViewEvent) => {
       let changed = false
 
-      if (ev.selection === null) {
+      // A seleção é de um mapa: a de outro não vale para o mostrado.
+      const selection = ev.mapId && ev.mapId !== mapIdRef.current ? undefined : ev.selection
+      if (selection === null) {
         if (selectionRef.current !== null) {
           changed = true
           setSelection(null)
         }
-      } else if (ev.selection !== undefined && itemExists(worldRef.current, ev.selection)) {
-        if (!sameSel(selectionRef.current, ev.selection)) {
+      } else if (selection !== undefined && itemExists(worldRef.current, selection)) {
+        if (!sameSel(selectionRef.current, selection)) {
           changed = true
-          setSelection(ev.selection)
+          setSelection(selection)
         }
       }
 

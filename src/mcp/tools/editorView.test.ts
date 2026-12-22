@@ -205,6 +205,20 @@ describe('editor_view MCP tool', () => {
       expect(badSel.isError).toBe(true)
       const errText = (badSel.content as { type: string; text?: string }[])[0]?.text ?? ''
       expect(errText).toContain('não existe')
+
+      // 7. Seleção de uma aba em outro mapa é resolvida no mapa dela, não no do agente.
+      const rootId = session.mapId!
+      const child = generate({ seed: 'view-child', width: 800, height: 500, cellCount: 1000, continents: 1, waterPct: 45, kingdoms: 1 })
+      const childId = session.addSubmap(child, { minX: 0, minY: 0, maxX: 100, maxY: 100 })
+      await fetch(`${status.url}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${status.token}` },
+        body: JSON.stringify({ clientId: 'tab-1', mapId: rootId, mapRev: 1, selection: markerSel, layers: {} }),
+      })
+      expect(session.mapId).toBe(childId)
+      const other = parseTextContent(await client.callTool({ name: 'editor_view', arguments: { action: 'get' } }))
+      expect(other.map).toEqual({ id: rootId, label: 'view-tool', current: false })
+      expect(other.item).toMatchObject({ name: 'Forte Real' })
     } finally {
       sse.close()
     }

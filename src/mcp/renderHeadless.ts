@@ -79,6 +79,9 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const baseParts: string[] = []
   baseParts.push(`<rect x="${fmt(-pad)}" y="${fmt(-pad)}" width="${fmt(W)}" height="${fmt(H)}" fill="${p.paper}"/>`)
   baseParts.push(`<g clip-path="url(#mcpMapClip)">`)
+  // Shaped submap: one nested group per layer (intersection); the paper above stays whole.
+  const shapes = w.params.region?.outline ?? []
+  for (let k = 0; k < shapes.length; k++) baseParts.push(`<g clip-path="url(#mcpShape${k})">`)
   // Water tint outside land (and inside lakes via evenodd).
   baseParts.push(`<path d="${waterD}" fill-rule="evenodd" fill="rgb(${p.waterRgb})" fill-opacity="${+(p.waterAlpha * 1.1).toFixed(3)}"/>`)
 
@@ -111,6 +114,7 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
     }
     baseParts.push(`</g>`)
   }
+  for (let k = 0; k < shapes.length; k++) baseParts.push(`</g>`)
   baseParts.push(`</g>`)
 
   // Record exact line work (rivers, relief, borders, coast) and annotations (grid, markers, labels, scale, compass, frame).
@@ -122,6 +126,7 @@ export function renderWorldSvg(w: World, opts: RenderOptions = {}): string {
   const defs = [
     fontCss ? `<style>${fontCss}</style>` : '',
     `<clipPath id="mcpMapClip"><rect x="0" y="0" width="${fmt(w.width)}" height="${fmt(w.height)}"/></clipPath>`,
+    ...shapes.map((layer, k) => `<clipPath id="mcpShape${k}"><path d="${polylinesToPathData(layer.map((pts) => ({ pts, closed: true })))}"/></clipPath>`),
     landD ? `<clipPath id="mcpLandClip"><path d="${landD}" clip-rule="evenodd"/></clipPath>` : '',
     layers.hatching && coastD
       ? `<mask id="mcpSeaMask"><rect x="0" y="0" width="${fmt(w.width)}" height="${fmt(w.height)}" fill="white"/><path d="${landD}" fill-rule="evenodd" fill="black"/></mask>`

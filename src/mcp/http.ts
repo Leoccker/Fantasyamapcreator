@@ -23,6 +23,8 @@ export interface HttpConfig {
   initsPerMinPerIp: number
   maxBodyBytes: number
   historyLimit: number
+  /** Mapas (raiz + submapas) por sessão. */
+  maxMaps: number
   /** Operações pesadas aguardando na fila global antes de recusar com "servidor ocupado". */
   maxWaiting: number
 }
@@ -47,6 +49,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): HttpConfig 
     initsPerMinPerIp: int('MAP_MCP_INITS_PER_MIN_PER_IP', 10),
     maxBodyBytes: int('MAP_MCP_MAX_BODY_MB', 12) * 1024 * 1024,
     historyLimit: int('MAP_MCP_HISTORY', 10),
+    maxMaps: int('MAP_MCP_MAX_MAPS', 10),
     maxWaiting: int('MAP_MCP_MAX_WAITING', 8),
   }
 }
@@ -189,6 +192,7 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
         publicUrl: cfg.publicUrl,
         mount: `/mcp-live/${key}`,
         historyLimit: cfg.historyLimit,
+        maxMaps: cfg.maxMaps,
         run,
         allowCall: () => {
           if (calls.full() || lim.calls.full()) return false

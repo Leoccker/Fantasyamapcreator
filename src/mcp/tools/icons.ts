@@ -74,6 +74,7 @@ export function registerIcons({ server, session, workdir, remote }: ToolContext)
 
       if (args.action === 'add') {
         const current = session.requireWorld()
+        const mapId = session.mapId! // o editor pode tirar o agente deste mapa durante a leitura
         if (current.icons.length >= ICON_LIMITS.count) {
           throw new Error(`O mapa já atingiu o limite máximo de ${ICON_LIMITS.count} ícones customizados.`)
         }
@@ -114,7 +115,7 @@ export function registerIcons({ server, session, workdir, remote }: ToolContext)
             created = next.icons.find((ic) => ic.id === id)
             return next
           },
-          { reason: 'manage_icons' },
+          { reason: 'manage_icons', mapId },
         )
 
         return jsonResult({

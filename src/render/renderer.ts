@@ -15,6 +15,7 @@ import { fontsReady, MAP_FONT } from './fonts'
 import { iconsReady, onIconLoad } from './iconImages'
 import { applyTheme, pal } from './palette'
 import type { PlacesState } from './places'
+import { traceShape } from './shape'
 import { framePad, HOME, transform, type View } from './view'
 
 export type Overlay = (ctx: CanvasRenderingContext2D, view: View) => void
@@ -57,6 +58,21 @@ export const MAX_CANVAS = 8192
 const BIG_MAP = sizeById('large').width
 // How long the view must stay still before the sharp re-draw (it costs a full drawWorld).
 const DETAIL_DELAY_MS = 350 // longer than the gap between wheel notches, so it doesn't fire mid-zoom
+
+/**
+ * Runs `use` on each outline layer of a shaped inset, traced where the child sits on the parent. The transform is
+ * restored first, so line widths and dashes stay in parent units.
+ */
+function eachInsetLayer(ctx: CanvasRenderingContext2D, { crop, world }: SubmapInset, use: () => void) {
+  const m = ctx.getTransform()
+  for (const layer of world.params.region!.outline!) {
+    ctx.translate(crop.minX, crop.minY)
+    ctx.scale((crop.maxX - crop.minX) / world.width, (crop.maxY - crop.minY) / world.height)
+    traceShape(ctx, layer)
+    ctx.setTransform(m)
+    use()
+  }
+}
 
 /** Draws the map at `scale` with a `pad` (map units) margin around it, for the frame. */
 export function renderTo(w: World, scale: number, layers: Layers, canvas = document.createElement('canvas'), pad = 0, baseOnly = false) {
@@ -169,6 +185,7 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
         if (cropW <= 0 || cropH <= 0) continue
         if (inset.crop.maxX <= visMinX || inset.crop.minX >= visMaxX || inset.crop.maxY <= visMinY || inset.crop.minY >= visMaxY) continue
         const coverage = Math.max((cropW * s) / cw, (cropH * s) / ch)
+        const shaped = !!inset.world.params.region?.outline
         const alpha = submapsLod ? smoothstep(LOD_FADE_START, LOD_FADE_FULL, coverage) : 0
         if (alpha > 0.01 && inset.world.width > 0 && inset.world.height > 0) {
           const insetScale = Math.min(scaleFor(inset.world), 1.5, MAX_CANVAS / Math.max(inset.world.width, inset.world.height))
@@ -192,6 +209,7 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
           ctx.beginPath()
           ctx.rect(inset.crop.minX, inset.crop.minY, cropW, cropH)
           ctx.clip()
+          if (shaped) eachInsetLayer(ctx, inset, () => ctx.clip()) // the parent shows around the shape
           ctx.globalAlpha = alpha
           ctx.drawImage(entry.canvas, inset.crop.minX, inset.crop.minY, cropW, cropH)
           ctx.restore()
@@ -201,11 +219,20 @@ export function createRenderer(canvas: HTMLCanvasElement, initialLayers: Layers)
         if (alpha < 0.92) {
           const outlineAlpha = 1 - alpha * 0.85
           ctx.save()
-          ctx.lineWidth = 1.5 / s
+          ctx.lineWidth = (shaped ? 3 : 1.5) / s // a shaped frame is clipped to its inner half
           ctx.setLineDash([6 / s, 4 / s])
           ctx.strokeStyle = pal.ink
           ctx.globalAlpha = outlineAlpha * 0.72
-          ctx.strokeRect(inset.crop.minX, inset.crop.minY, cropW, cropH)
+          if (shaped) {
+            ctx.save()
+            ctx.beginPath()
+            ctx.rect(inset.crop.minX, inset.crop.minY, cropW, cropH)
+            ctx.clip()
+            eachInsetLayer(ctx, inset, () => ctx.clip())
+            ctx.strokeRect(inset.crop.minX, inset.crop.minY, cropW, cropH)
+            eachInsetLayer(ctx, inset, () => ctx.stroke())
+            ctx.restore()
+          } else ctx.strokeRect(inset.crop.minX, inset.crop.minY, cropW, cropH)
           ctx.setLineDash([])
           if (cropW * s >= 64 && textReady && inset.label) {
             const fontSize = 11 / s

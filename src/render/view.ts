@@ -2,6 +2,8 @@
 // `pad` is the frame margin around the W x H map, in map units: the whole sheet (map + margin) is fitted to the
 // canvas, while world coordinates stay map coordinates ((0, 0) is still the map's top-left corner).
 import type { CropRect } from '../core/kingdoms'
+import { pointInShape } from '../core/shape'
+import type { World } from '../core/world'
 
 export interface View {
   /** Pan in CSS pixels, added after centering. */
@@ -167,7 +169,7 @@ export const SEMANTIC_ZOOM_EXIT_ZOOM = 0.54
 export interface SemanticZoomTarget {
   id: string
   crop: CropRect
-  world: { width: number; height: number }
+  world: { width: number; height: number; params?: World['params'] }
 }
 
 export type SemanticZoomDecision =
@@ -194,6 +196,7 @@ export function decideSemanticZoom(opts: {
 
   if (factor > 1 && submaps?.length) {
     const [cursorWx, cursorWy] = screenToWorld(view, world.width, world.height, pad, cssW, cssH, px, py)
+    const [centerWx, centerWy] = screenToWorld(view, world.width, world.height, pad, cssW, cssH, cssW / 2, cssH / 2)
     const atMaxZoom = view.zoom >= ZOOM_MAX - 0.01
     let best: SemanticZoomTarget | null = null
     let bestArea = Infinity
@@ -207,7 +210,14 @@ export function decideSemanticZoom(opts: {
       const readyToEnter =
         metrics.coverage >= SEMANTIC_ZOOM_ENTER_COVERAGE ||
         (atMaxZoom && metrics.coverage >= SEMANTIC_ZOOM_MAX_ZOOM_COVERAGE)
-      if (readyToEnter && (metrics.centerInside || cursorInside)) {
+      // The blank parchment around a shaped child is not part of it.
+      const inShape = (x: number, y: number) =>
+        pointInShape(
+          inset.world.params?.region?.outline,
+          ((x - inset.crop.minX) * inset.world.width) / (inset.crop.maxX - inset.crop.minX),
+          ((y - inset.crop.minY) * inset.world.height) / (inset.crop.maxY - inset.crop.minY),
+        )
+      if (readyToEnter && ((metrics.centerInside && inShape(centerWx, centerWy)) || (cursorInside && inShape(cursorWx, cursorWy)))) {
         const area = (inset.crop.maxX - inset.crop.minX) * (inset.crop.maxY - inset.crop.minY)
         if (area < bestArea) {
           bestArea = area

@@ -18,6 +18,7 @@ export function registerLifecycleTools(ctx: ToolContext): void {
       title: 'Gerar novo mapa',
       description:
         'Gera um novo mapa procedural determinístico na sessão ativa e retorna um resumo compacto. ' +
+        'Descarta todos os submapas do mundo anterior. ' +
         `Biomas de terra válidos: ${LAND_BIOME_KEYS.join(', ')}.`,
       inputSchema: genInputShape,
     },
@@ -83,7 +84,7 @@ function registerFileLoadSave({ server, session, workdir }: ToolContext): void {
     'load_world',
     {
       title: 'Carregar mapa JSON',
-      description: 'Carrega e valida um arquivo .json salvo pelo Fantasy Map Creator na sessão ativa.',
+      description: 'Carrega e valida um arquivo .json salvo pelo Fantasy Map Creator na sessão ativa. Descarta todos os submapas do mundo anterior.',
       inputSchema: {
         filePath: z.string().min(1).describe('Caminho do arquivo .json do mapa.'),
       },
@@ -108,11 +109,12 @@ function registerFileLoadSave({ server, session, workdir }: ToolContext): void {
     },
     async ({ filePath }) => {
       const world = session.requireWorld()
+      const mapId = session.mapId // o editor pode tirar o agente deste mapa durante a gravação
       const target = filePath ? resolveSafePath(filePath, workdir) : session.filePath
       if (!target) throw new Error('Informe `filePath` para salvar um mapa novo.')
       const json = serializeWorld(world)
       await writeFileEnsuringDir(target, json)
-      session.setFilePath(target)
+      session.setFilePath(target, mapId)
       return jsonResult({ ok: true, filePath: target, bytes: Buffer.byteLength(json, 'utf8') })
     },
   )
@@ -124,7 +126,7 @@ function registerInlineLoadSave({ server, session }: ToolContext): void {
     'load_world',
     {
       title: 'Carregar mapa JSON',
-      description: 'Carrega e valida um mapa JSON do Fantasy Map Creator (conteúdo inline) na sessão ativa.',
+      description: 'Carrega e valida um mapa JSON do Fantasy Map Creator (conteúdo inline) na sessão ativa. Descarta todos os submapas do mundo anterior.',
       inputSchema: {
         // Sem .max(): o corpo HTTP já é limitado (MAP_MCP_MAX_BODY_MB e Caddy).
         json: z.string().min(2).describe('Conteúdo do arquivo .json do mapa.'),

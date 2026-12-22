@@ -7,6 +7,7 @@ import type { NameCulture } from '../core/names'
 import { riverLengthUnits } from '../core/rivers'
 import { routeLengthUnits } from '../core/routes'
 import { inBox, overlayBoxes, type Corner, type OverlayBox } from '../core/settings'
+import { pointInShape, shapeCells } from '../core/shape'
 import {
   POINT_DECIMALS,
   round,
@@ -60,6 +61,8 @@ export interface WorldSummary {
     lakeCells: number
     landPct: number
     waterPct: number
+    /** Submapa com forma: contagens e percentuais só consideram o que está dentro do contorno. */
+    outlined?: true
   }
   settings: World['settings']
   overlays: {
@@ -158,7 +161,11 @@ export function inspectWorld(w: World): WorldSummary {
     stateStats.set(st.id, { cells: 0, sumX: 0, sumY: 0, minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, neighbors: new Set(), hasCoast: false })
   }
 
+  const inside = shapeCells(w)
+  let total = 0
   for (let i = 0; i < n; i++) {
+    if (inside && inside[i] !== 2) continue
+    total++
     const b = w.biome[i]
     biomeCounts.set(b, (biomeCounts.get(b) ?? 0) + 1)
     if (b === Biome.Ocean) oceanCells++
@@ -197,7 +204,7 @@ export function inspectWorld(w: World): WorldSummary {
       key: biomeKeyOf(id),
       name: BIOME_NAMES[id as Biome] ?? String(id),
       cells,
-      pct: pct(cells, n),
+      pct: pct(cells, total),
     }))
 
   const markerById = new Map(w.markers.map((m) => [m.id, m]))
@@ -259,8 +266,9 @@ export function inspectWorld(w: World): WorldSummary {
       waterCells,
       oceanCells,
       lakeCells,
-      landPct: pct(landCells, n),
-      waterPct: pct(waterCells, n),
+      landPct: pct(landCells, total),
+      waterPct: pct(waterCells, total),
+      ...(inside ? { outlined: true as const } : {}),
     },
     settings: w.settings,
     overlays: {
@@ -363,9 +371,15 @@ export interface CompactWorldCounts {
 /** Tiny summary for lightweight responses like undo/redo (avoids burning context tokens). */
 export function compactWorldCounts(w: World): CompactWorldCounts {
   const n = w.points.length / 2
+  const inside = shapeCells(w)
+  let total = 0
   let land = 0
-  for (let i = 0; i < n; i++) if (!isWaterBiome(w.biome[i])) land++
-  const landPct = n > 0 ? round((land / n) * 100, 1) : 0
+  for (let i = 0; i < n; i++) {
+    if (inside && inside[i] !== 2) continue
+    total++
+    if (!isWaterBiome(w.biome[i])) land++
+  }
+  const landPct = total > 0 ? round((land / total) * 100, 1) : 0
   return {
     width: w.width,
     height: w.height,
@@ -392,6 +406,8 @@ export interface PointSample {
   biomeName: string
   kingdom: { id: number; name: string } | null
   nearestMarkers: { id: number; kind: string; name: string; x: number; y: number; distance: number }[]
+  /** O ponto cai fora do contorno do submapa (pergaminho vazio). */
+  outsideOutline?: true
 }
 
 export function samplePoint(w: World, rawX: number, rawY: number): PointSample {
@@ -432,6 +448,7 @@ export function samplePoint(w: World, rawX: number, rawY: number): PointSample {
     biomeName: BIOME_NAMES[biomeId] ?? String(biomeId),
     kingdom: st ? { id: st.id, name: st.name } : null,
     nearestMarkers,
+    ...(pointInShape(w.params.region?.outline, x, y) ? {} : { outsideOutline: true as const }),
   }
 }
 
@@ -553,7 +570,9 @@ export function findLocations(w: World, query: LocationQuery): FindLocationsResu
   const overlays = avoidOverlays ? overlayBoxes(w) : null
   const candidates: { cell: number; score: number; coast: boolean }[] = []
 
+  const inside = shapeCells(w)
   for (let i = 0; i < n; i++) {
+    if (inside && inside[i] !== 2) continue
     const land = isLand(w, i)
     const b = w.biome[i]
     const alt = relAltitude(w.elevation[i], w.seaLevel)

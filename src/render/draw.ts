@@ -8,6 +8,7 @@ import { buildLandGeometry, chainEdges, smooth, type Polyline } from './coast'
 import { REACH } from './dirtyRect'
 import { applyTheme, pal, toGray } from './palette'
 import { makePath, type PathSink } from './path'
+import { clipToShape, strokeShape } from './shape'
 import { drawSymbol, placeSymbols } from './symbols'
 
 export const LAYERS = {
@@ -73,6 +74,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, world: World, scale: nu
   ctx.fillStyle = pal.paper
   ctx.fillRect(0, 0, W, H)
   if (layers.paper) drawPaperTexture(ctx, world, near)
+  clipToShape(ctx, world) // everything after the paper stays inside a shaped submap
   const water = new Path2D()
   water.rect(0, 0, W, H)
   water.addPath(land)
@@ -96,6 +98,7 @@ export function drawLineWork(ctx: CanvasRenderingContext2D, world: World, layers
   ctx.save()
   setup(ctx, 1, 0, 0)
   clipToMap(ctx, world)
+  clipToShape(ctx, world)
   drawLines(ctx, world, layers, geometry(world), everywhere)
   ctx.restore()
 }
@@ -178,6 +181,7 @@ function drawLines(ctx: CanvasRenderingContext2D, world: World, layers: Layers, 
   ctx.strokeStyle = pal.ink
   ctx.lineWidth = 1.6
   ctx.stroke(coastPath)
+  strokeShape(ctx, world)
 }
 
 function setup(ctx: CanvasRenderingContext2D, scale: number, tx: number, ty: number) {

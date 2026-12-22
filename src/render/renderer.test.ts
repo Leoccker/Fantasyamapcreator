@@ -54,6 +54,13 @@ function makeFakeCanvas(clientWidth = 800, clientHeight = 500) {
     beginPath: vi.fn(),
     rect: vi.fn(),
     clip: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    stroke: vi.fn(),
+    translate: vi.fn(),
+    scale: vi.fn(),
+    getTransform: vi.fn(() => 'matrix'),
     strokeRect: vi.fn(() => calls.push('strokeRect')),
     fillRect: vi.fn(),
     fillText: vi.fn(),
@@ -179,6 +186,33 @@ describe('renderer — cache e invalidação de insets LOD', () => {
     flushRaf()
     expect(drawWorldSpy.mock.calls.filter((c) => c[1] === child).length).toBe(0)
 
+    renderer.destroy()
+  })
+
+  it('inset de submapa com forma: recorta pela forma e traça o contorno na moldura', () => {
+    const parent = generate({ seed: 'lod-shape', width: 1000, height: 625, continents: 1, waterPct: 45, cellCount: 300, kingdoms: 1 })
+    const crop = { minX: 300, minY: 180, maxX: 700, maxY: 430 }
+    const plain = createSubmap(parent, { crop, size: 'small', detail: 0.2 })
+    const outline = [[[10, 10, 200, 10, 10, 200]]]
+    const child = { ...plain, params: { ...plain.params, region: { ...plain.params.region!, outline } } }
+
+    const mainCanvas = makeFakeCanvas(800, 500)
+    const ctx = mainCanvas.__ctx
+    const renderer = createRenderer(mainCanvas as unknown as HTMLCanvasElement, DEFAULT_LAYERS)
+    renderer.setWorld(parent)
+    renderer.setSubmaps([{ id: 'sub-1', label: '', crop, world: child }], true)
+    const pad = framePad(parent, DEFAULT_LAYERS.frame)
+    renderer.draw(centerOn(HOME, parent.width, parent.height, pad, 800, 500, 500, 305, 1.5))
+    flushRaf()
+
+    expect(ctx.translate).toHaveBeenCalledWith(crop.minX, crop.minY)
+    expect(ctx.scale).toHaveBeenCalledWith(400 / child.width, 250 / child.height)
+    expect(ctx.moveTo).toHaveBeenCalledWith(10, 10)
+    expect(ctx.setTransform).toHaveBeenCalledWith('matrix') // back to parent units before clip/stroke
+    // Sem LOD só a moldura aparece, agora acompanhando o contorno.
+    renderer.setSubmaps([{ id: 'sub-1', label: '', crop, world: child }])
+    flushRaf()
+    expect(ctx.stroke).toHaveBeenCalledTimes(1)
     renderer.destroy()
   })
 })
