@@ -69,10 +69,15 @@ export interface MapInteractionOptions {
   /** Chamado ao pressionar Enter com a ferramenta Submapa e um recorte ativo. */
   onConfirmSubmap?(): void
   submapInsets?: readonly SubmapInset[]
+  /** Draws the child submaps on the map; hiding them doesn't change the zoom into them. */
+  showSubmaps: boolean
   parentContext?: { world: World; crop: CropRect } | null
   pendingView?: { view: View; n: number } | null
+  /** Without these two, zooming never switches maps. */
   onZoomEnterSubmap?(id: string, nextView: View): void
   onZoomExitSubmap?(nextView: View): void
+  /** Multiplies the wheel zoom. */
+  wheelSpeed: number
 }
 
 export type AddMenuAt = { x: number; y: number; px: number; py: number }
@@ -204,10 +209,11 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     rendererRef.current?.draw(view.current)
   }, [opts.world.points, rendererRef])
 
-  const interactiveLod = opts.tool === 'navigate' || opts.tool === 'select'
+  // The preview leads into the submap; when zooming can't enter it, it would only cover the parent being edited.
+  const interactiveLod = (opts.tool === 'navigate' || opts.tool === 'select') && !!opts.onZoomEnterSubmap
   useEffect(() => {
-    rendererRef.current?.setSubmaps(opts.submapInsets ?? [], interactiveLod)
-  }, [rendererRef, opts.submapInsets, interactiveLod])
+    rendererRef.current?.setSubmaps(opts.showSubmaps ? (opts.submapInsets ?? []) : [], interactiveLod)
+  }, [rendererRef, opts.submapInsets, opts.showSubmaps, interactiveLod])
 
   useEffect(() => rendererRef.current?.addOverlay(brushOverlay.overlay), [rendererRef, brushOverlay])
   useEffect(() => rendererRef.current?.addOverlay(measureOverlay.overlay), [rendererRef, measureOverlay])
@@ -413,7 +419,7 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
       const dy = e.deltaY * (e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? PAGE_PX : 1)
       const { px, py } = local(e)
       live.current.onAddMenu?.(null)
-      zoomBy(Math.exp(-dy * WHEEL_ZOOM), px, py)
+      zoomBy(Math.exp(-dy * WHEEL_ZOOM * live.current.wheelSpeed), px, py)
       redraw()
     }
 

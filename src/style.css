@@ -118,6 +118,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .section > summary { font-family: 'IM Fell English', Georgia, serif; font-size: 1.1rem; padding: 6px 0; cursor: pointer; }
 .section[open] > summary { margin-bottom: 4px; }
 .layers { display: flex; flex-direction: column; gap: 2px; }
+.preferences { display: flex; flex-direction: column; gap: 8px; }
 .check { flex-direction: row; align-items: center; gap: 8px; }
 
 .tools { display: flex; flex-direction: column; gap: 8px; }

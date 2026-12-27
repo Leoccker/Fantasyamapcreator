@@ -10,10 +10,10 @@ import { useMapInteraction, type AddMenuAt, type MapInteractionOptions } from '.
 
 export type LivePulse = { highlights: LiveHighlight[]; n: number }
 
-type Props = Omit<MapInteractionOptions, 'pad' | 'onAddMenu'> & { layers: Layers; livePulse?: LivePulse | null }
+type Props = Omit<MapInteractionOptions, 'pad' | 'onAddMenu'> & { layers: Layers; livePulse?: LivePulse | null; zoomButtons: boolean }
 
 /** Owns the imperative canvas renderer; React only tells it what to show. */
-export function MapCanvas({ layers, livePulse, ...interaction }: Props) {
+export function MapCanvas({ layers, livePulse, zoomButtons, ...interaction }: Props) {
   const { world, selection } = interaction
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<Renderer | null>(null)
@@ -24,7 +24,6 @@ export function MapCanvas({ layers, livePulse, ...interaction }: Props) {
   // Declared first so it runs before useMapInteraction's effects, which need the renderer.
   useEffect(() => {
     const r = createRenderer(canvasRef.current!, layers)
-    r.setSubmaps(interaction.submapInsets ?? [], interaction.tool === 'navigate' || interaction.tool === 'select')
     const liveOverlay = createLiveOverlay(() => r.draw())
     const removeLive = r.addOverlay(liveOverlay.overlay)
     rendererRef.current = r
@@ -110,17 +109,19 @@ export function MapCanvas({ layers, livePulse, ...interaction }: Props) {
           <IconPicker label="Adicionar marcador" kind={interaction.brush.marker} icon={interaction.brush.icon} icons={world.icons} onChange={(k, i) => place('marker', k, i)} />
         </div>
       )}
-      <div className="zoom-controls" role="group" aria-label="Zoom do mapa">
-        <button type="button" onClick={() => zoom('in')} aria-label="Aumentar zoom" title="Aumentar zoom (+)">
-          +
-        </button>
-        <button type="button" onClick={() => zoom('out')} aria-label="Diminuir zoom" title="Diminuir zoom (−)">
-          −
-        </button>
-        <button type="button" onClick={() => zoom('home')} title="Ver mapa inteiro (0)">
-          Ver mapa inteiro
-        </button>
-      </div>
+      {zoomButtons && (
+        <div className="zoom-controls" role="group" aria-label="Zoom do mapa">
+          <button type="button" onClick={() => zoom('in')} aria-label="Aumentar zoom" title="Aumentar zoom (+)">
+            +
+          </button>
+          <button type="button" onClick={() => zoom('out')} aria-label="Diminuir zoom" title="Diminuir zoom (−)">
+            −
+          </button>
+          <button type="button" onClick={() => zoom('home')} title="Ver mapa inteiro (0)">
+            Ver mapa inteiro
+          </button>
+        </div>
+      )}
     </main>
   )
 }

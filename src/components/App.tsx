@@ -52,6 +52,8 @@ import type { Status } from './StatusMessage'
 import { ToolPanel, type SubmapConfig } from './ToolPanel'
 import { TopBar, type TopBarCityItem, type TopBarSubmapItem } from './TopBar'
 import { ThemePicker } from './ThemePicker'
+import { loadPreferences, savePreferences, ZOOM_SPEEDS } from './preferences'
+import { PreferencesPanel } from './PreferencesPanel'
 import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
 import { fileToIconSrc, iconName } from './iconUpload'
@@ -162,6 +164,7 @@ export function App() {
   // autosave, so a restored map still asks before being discarded.
   const edited = useRef(initial.edited)
   const [layers, setLayers] = useState<Layers>(DEFAULT_LAYERS)
+  const [preferences, setPreferences] = useState(() => loadPreferences(storage))
   const [tool, setTool] = useState<Tool>('navigate')
   const [brush, setBrush] = useState<Brush>(() => ({
     radius: radiusDefault(initial.world),
@@ -818,6 +821,8 @@ export function App() {
       <CityView
         city={activeCity}
         theme={world.settings.theme}
+        zoomButtons={preferences.zoomButtons}
+        wheelSpeed={ZOOM_SPEEDS[preferences.zoomSpeed]}
         worldLabel={worldLabel(world)}
         canUndo={history.canUndo()}
         canRedo={history.canRedo()}
@@ -994,8 +999,11 @@ export function App() {
         submapInsets={submapInsets}
         parentContext={parentContext}
         pendingView={pendingView}
-        onZoomEnterSubmap={zoomEnterSubmap}
-        onZoomExitSubmap={zoomExitSubmap}
+        showSubmaps={preferences.showSubmaps}
+        onZoomEnterSubmap={preferences.submapZoom ? zoomEnterSubmap : undefined}
+        onZoomExitSubmap={preferences.submapZoom ? zoomExitSubmap : undefined}
+        zoomButtons={preferences.zoomButtons}
+        wheelSpeed={ZOOM_SPEEDS[preferences.zoomSpeed]}
       />
       <MapDock>
         <DockPanel title="Camadas">
@@ -1006,6 +1014,15 @@ export function App() {
         </DockPanel>
         <DockPanel title="Legenda">
           <BiomeLegend theme={world.settings.theme} />
+        </DockPanel>
+        <DockPanel title="Configurações">
+          <PreferencesPanel
+            preferences={preferences}
+            onChange={(p) => {
+              setPreferences(p)
+              savePreferences(storage, p)
+            }}
+          />
         </DockPanel>
         <ThemePicker theme={world.settings.theme} onChange={(theme) => commit(patchSettings(world, { theme }), 'Estilo do mapa alterado.', false)} />
       </MapDock>

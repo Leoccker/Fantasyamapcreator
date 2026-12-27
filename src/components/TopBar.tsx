@@ -39,7 +39,7 @@ type Props = FileActionsProps &
 
 const SHORTCUTS = [
   'Roda do mouse: zoom',
-  'Zoom no submapa: dar zoom sobre a área de um submapa faz ele aparecer e entra nele automaticamente; dar zoom out volta ao mapa pai',
+  'Zoom no submapa: dar zoom sobre a área de um submapa faz ele aparecer e entra nele automaticamente; dar zoom out volta ao mapa pai (dá para desligar em Configurações)',
   'Espaço + arrastar ou botão do meio: mover',
   'Selecionar: clique escolhe, arrastar move marcadores e rótulos',
   'Régua: clique para somar trechos ou arraste para medir direto; botão direito ou Esc limpa, Backspace desfaz o último ponto',
