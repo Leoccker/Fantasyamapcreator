@@ -27,7 +27,7 @@ function fit(p: Pos, el: HTMLElement): Pos {
   return { x: Math.round(Math.max(0, Math.min(p.x, innerWidth - width))), y: Math.round(Math.max(0, Math.min(p.y, innerHeight - height))) }
 }
 
-/** Floating view controls (layers, map settings, legend, style); drag the grip to move them. Starts at the bottom-right corner. */
+/** Floating view controls (layers, map settings, legend, preferences, style); drag the grip to move them. Starts at the bottom-right corner. */
 export function MapDock({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const drag = useRef<Pos | null>(null)

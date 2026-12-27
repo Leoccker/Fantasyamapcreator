@@ -116,6 +116,7 @@ describe('interface de mapas de cidades', () => {
       <CityView
         city={city}
         theme="parchment"
+        wheelSpeed={1}
         worldLabel="Mundo Teste"
         canUndo
         canRedo={false}

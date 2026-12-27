@@ -27,6 +27,8 @@ export interface CityFocus {
 interface Props {
   city: CityRecord
   theme: Theme
+  /** Multiplies the wheel zoom. */
+  wheelSpeed: number
   layers: CityLayers
   tool: CityTool
   selection: CitySel | null
@@ -83,6 +85,7 @@ export function hitIconicRotateZone(ic: PlacedIconic, cx: number, cy: number, zo
 export function CityCanvas({
   city,
   theme,
+  wheelSpeed,
   layers,
   tool,
   selection,
@@ -271,12 +274,12 @@ export function CityCanvas({
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const factor = Math.pow(1.0016, -e.deltaY)
+      const factor = Math.pow(1.0016, -e.deltaY * wheelSpeed)
       zoomAtRef.current(factor, e.clientX, e.clientY)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [wheelSpeed])
 
   const cancelGesture = (target?: HTMLCanvasElement, pointerId?: number) => {
     dragRef.current = null

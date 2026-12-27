@@ -11,6 +11,7 @@ Editor web para criar mapas de fantasia em múltiplos estilos visuais (pergaminh
 - **Estradas e rotas marítimas**: geração automática entre cidades, capitais e portos (com pontes sobre rios) ou traçado manual pelo menor custo.
 - **Lugares**: marcadores (cidades, castelos, masmorras…), ícones próprios e rótulos com notas.
 - **Camadas** liga/desliga, grade, escala, rosa dos ventos e moldura.
+- **Configurações** do editor, salvas no navegador: mostrar submapas no mapa, entrar e sair deles com o zoom, botões e velocidade do zoom.
 - **Importar SVG** como contorno da terra.
 - **Exportar** em PNG, SVG ou `.json` (reabre no editor); salvamento automático no navegador.
 - **Desfazer/refazer** (`Ctrl+Z` / `Ctrl+Shift+Z` ou `Ctrl+Y`).
@@ -18,7 +19,7 @@ Editor web para criar mapas de fantasia em múltiplos estilos visuais (pergaminh
 
 ## Temas visuais
 
-O seletor **Estilo**, no bloco do canto inferior direito da tela (junto de Camadas, Mapa e Legenda), alterna o tema visual do mapa (cada troca entra no histórico de desfazer/refazer e é preservada ao gerar outro mapa no editor):
+O seletor **Estilo**, no bloco do canto inferior direito da tela (junto de Camadas, Mapa, Legenda e Configurações), alterna o tema visual do mapa (cada troca entra no histórico de desfazer/refazer e é preservada ao gerar outro mapa no editor):
 
 | Estilo | Chave (`settings.theme`) | Visual |
 |---|---|---|
