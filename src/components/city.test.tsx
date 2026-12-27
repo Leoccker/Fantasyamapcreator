@@ -112,10 +112,11 @@ describe('interface de mapas de cidades', () => {
     const marker = w1.markers.find((m) => m.id === sel.id)!
     const city = createCityForMarker(w1, marker, { name: 'Solária', iconics: ['academy', 'cathedral'] })
 
-    const html = renderToStaticMarkup(
+    const render = (zoomButtons: boolean) => renderToStaticMarkup(
       <CityView
         city={city}
         theme="parchment"
+        zoomButtons={zoomButtons}
         wheelSpeed={1}
         worldLabel="Mundo Teste"
         canUndo
@@ -130,10 +131,12 @@ describe('interface de mapas de cidades', () => {
         onStatus={noop}
       />,
     )
+    const html = render(true)
     expect(html).toContain('Solária')
     expect(html).toContain('Voltar ao mapa')
     expect(html).toContain('class="map-area"')
     expect(html).toContain('Ver mapa inteiro')
+    expect(render(false)).not.toContain('zoom-controls')
     expect(html).toContain('Prédios Icônicos (2)')
     expect(html).toContain('Bairros e POIs (RPG)')
     expect(html).toContain('Exportar PNG')

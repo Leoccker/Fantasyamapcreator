@@ -821,6 +821,7 @@ export function App() {
       <CityView
         city={activeCity}
         theme={world.settings.theme}
+        zoomButtons={preferences.zoomButtons}
         wheelSpeed={ZOOM_SPEEDS[preferences.zoomSpeed]}
         worldLabel={worldLabel(world)}
         canUndo={history.canUndo()}

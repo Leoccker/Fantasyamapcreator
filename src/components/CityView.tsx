@@ -32,6 +32,7 @@ import { ThemePicker } from './ThemePicker'
 interface Props {
   city: CityRecord
   theme: Theme
+  zoomButtons: boolean
   wheelSpeed: number
   worldLabel: string
   canUndo: boolean
@@ -67,6 +68,7 @@ const CITY_SHORTCUTS = [
 export function CityView({
   city,
   theme,
+  zoomButtons,
   wheelSpeed,
   worldLabel,
   canUndo,
@@ -292,6 +294,7 @@ export function CityView({
       <CityCanvas
         city={city}
         theme={theme}
+        zoomButtons={zoomButtons}
         wheelSpeed={wheelSpeed}
         layers={layers}
         tool={tool}

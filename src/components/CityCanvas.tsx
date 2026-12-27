@@ -27,6 +27,7 @@ export interface CityFocus {
 interface Props {
   city: CityRecord
   theme: Theme
+  zoomButtons: boolean
   /** Multiplies the wheel zoom. */
   wheelSpeed: number
   layers: CityLayers
@@ -85,6 +86,7 @@ export function hitIconicRotateZone(ic: PlacedIconic, cx: number, cy: number, zo
 export function CityCanvas({
   city,
   theme,
+  zoomButtons,
   wheelSpeed,
   layers,
   tool,
@@ -466,21 +468,23 @@ export function CityCanvas({
         }
       }}
       />
-      <div className="zoom-controls" role="group" aria-label="Zoom do mapa da cidade">
-        <button type="button" onClick={() => zoomAt(1.22)} aria-label="Aumentar zoom" title="Aumentar zoom (+)">
-          +
-        </button>
-        <button type="button" onClick={() => zoomAt(1 / 1.22)} aria-label="Diminuir zoom" title="Diminuir zoom (−)">
-          −
-        </button>
-        <button
-          type="button"
-          onClick={() => setCam({ x: CITY_WIDTH / 2, y: CITY_HEIGHT / 2, zoom: 1 })}
-          title="Ver mapa inteiro (0)"
-        >
-          Ver mapa inteiro
-        </button>
-      </div>
+      {zoomButtons && (
+        <div className="zoom-controls" role="group" aria-label="Zoom do mapa da cidade">
+          <button type="button" onClick={() => zoomAt(1.22)} aria-label="Aumentar zoom" title="Aumentar zoom (+)">
+            +
+          </button>
+          <button type="button" onClick={() => zoomAt(1 / 1.22)} aria-label="Diminuir zoom" title="Diminuir zoom (−)">
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => setCam({ x: CITY_WIDTH / 2, y: CITY_HEIGHT / 2, zoom: 1 })}
+            title="Ver mapa inteiro (0)"
+          >
+            Ver mapa inteiro
+          </button>
+        </div>
+      )}
     </main>
   )
 }

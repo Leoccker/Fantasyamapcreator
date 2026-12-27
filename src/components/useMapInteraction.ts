@@ -209,7 +209,8 @@ export function useMapInteraction(canvasRef: RefObject<HTMLCanvasElement | null>
     rendererRef.current?.draw(view.current)
   }, [opts.world.points, rendererRef])
 
-  const interactiveLod = opts.tool === 'navigate' || opts.tool === 'select'
+  // The preview leads into the submap; when zooming can't enter it, it would only cover the parent being edited.
+  const interactiveLod = (opts.tool === 'navigate' || opts.tool === 'select') && !!opts.onZoomEnterSubmap
   useEffect(() => {
     rendererRef.current?.setSubmaps(opts.showSubmaps ? (opts.submapInsets ?? []) : [], interactiveLod)
   }, [rendererRef, opts.submapInsets, opts.showSubmaps, interactiveLod])

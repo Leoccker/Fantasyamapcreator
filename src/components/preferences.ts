@@ -9,7 +9,7 @@ export type ZoomSpeed = keyof typeof ZOOM_SPEEDS
 export interface Preferences {
   /** Zooming in on a submap opens it, and zooming out of it returns to the parent. */
   submapZoom: boolean
-  /** Child submaps are drawn on their parent (frame, name and preview). */
+  /** Child submaps are drawn on their parent (frame and name, plus a preview while submapZoom is on). */
   showSubmaps: boolean
   zoomButtons: boolean
   zoomSpeed: ZoomSpeed
