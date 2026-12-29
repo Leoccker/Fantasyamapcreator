@@ -13,21 +13,24 @@ export interface Preferences {
   showSubmaps: boolean
   zoomButtons: boolean
   zoomSpeed: ZoomSpeed
+  /** The left side panel is shown (world and city). */
+  sidebar: boolean
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { submapZoom: true, showSubmaps: true, zoomButtons: true, zoomSpeed: 'normal' }
+export const DEFAULT_PREFERENCES: Preferences = { submapZoom: true, showSubmaps: true, zoomButtons: true, zoomSpeed: 'normal', sidebar: true }
 
 /** The saved preferences; anything missing or invalid falls back to its default. */
 export function loadPreferences(s: KV | null): Preferences {
   const d = DEFAULT_PREFERENCES
   try {
     const p = JSON.parse(s?.getItem(KEY) ?? 'null')
-    const bool = (k: 'submapZoom' | 'showSubmaps' | 'zoomButtons') => (typeof p?.[k] === 'boolean' ? p[k] : d[k])
+    const bool = (k: 'submapZoom' | 'showSubmaps' | 'zoomButtons' | 'sidebar') => (typeof p?.[k] === 'boolean' ? p[k] : d[k])
     return {
       submapZoom: bool('submapZoom'),
       showSubmaps: bool('showSubmaps'),
       zoomButtons: bool('zoomButtons'),
       zoomSpeed: Object.hasOwn(ZOOM_SPEEDS, p?.zoomSpeed) ? p.zoomSpeed : d.zoomSpeed,
+      sidebar: bool('sidebar'),
     }
   } catch {
     return d

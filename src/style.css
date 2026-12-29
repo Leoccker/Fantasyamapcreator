@@ -13,6 +13,7 @@
 body { margin: 0; background: #c9b58a; }
 
 #root {
+  position: relative; /* the closed sidebar's arrow is placed in its map cell */
   height: 100vh;
   display: grid;
   grid-template-columns: 260px 1fr;
@@ -55,15 +56,22 @@ body { margin: 0; background: #c9b58a; }
 .top > .confirm { border-width: 0 0 2px; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 .top > .confirm .row button { flex: none; }
 
+.sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 2px solid var(--ink); }
+.sidebar-toggle { align-self: flex-end; margin: 8px 8px 0 0; padding: 2px 10px; }
+.sidebar.closed { position: absolute; grid-area: 2 / 1; top: 8px; left: 8px; z-index: 1; border: 0; }
+.sidebar.closed .sidebar-toggle { margin: 0; padding: 6px 10px; }
+#root:has(> .sidebar.closed) { grid-template-columns: 1fr; }
 .panel {
-  background: var(--panel);
-  border-right: 2px solid var(--ink);
-  padding: 16px;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
+  scrollbar-width: none; /* still scrolls, without the bar */
 }
+.panel[hidden] { display: none; }
 
 h1 {
   font-family: 'IM Fell English', Georgia, serif;
@@ -221,7 +229,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 
 @media (max-width: 700px) {
   #root { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; height: auto; min-height: 100vh; }
-  .panel { border-right: 0; border-bottom: 2px solid var(--ink); }
+  #root:has(> .sidebar.closed) { grid-template-rows: auto 1fr; }
+  .sidebar { border-right: 0; border-bottom: 2px solid var(--ink); }
   .map-area { min-height: 60vh; }
 }
 

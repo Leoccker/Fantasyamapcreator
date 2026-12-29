@@ -48,11 +48,12 @@ import { MapCanvas, type LivePulse } from './MapCanvas'
 import type { SubmapMode } from './useMapInteraction'
 import { PlacesPanel } from './PlacesPanel'
 import { Section } from './Section'
+import { Sidebar } from './Sidebar'
 import type { Status } from './StatusMessage'
 import { ToolPanel, type SubmapConfig } from './ToolPanel'
 import { TopBar, type TopBarCityItem, type TopBarSubmapItem } from './TopBar'
 import { ThemePicker } from './ThemePicker'
-import { loadPreferences, savePreferences, ZOOM_SPEEDS } from './preferences'
+import { loadPreferences, savePreferences, ZOOM_SPEEDS, type Preferences } from './preferences'
 import { PreferencesPanel } from './PreferencesPanel'
 import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
@@ -165,6 +166,11 @@ export function App() {
   const edited = useRef(initial.edited)
   const [layers, setLayers] = useState<Layers>(DEFAULT_LAYERS)
   const [preferences, setPreferences] = useState(() => loadPreferences(storage))
+  const changePreferences = (p: Preferences) => {
+    setPreferences(p)
+    savePreferences(storage, p)
+  }
+  const setSidebar = (sidebar: boolean) => changePreferences({ ...preferences, sidebar })
   const [tool, setTool] = useState<Tool>('navigate')
   const [brush, setBrush] = useState<Brush>(() => ({
     radius: radiusDefault(initial.world),
@@ -837,6 +843,8 @@ export function App() {
           say(`De volta ao mapa ${worldLabel(world)}.`)
         }}
         onStatus={say}
+        sidebar={preferences.sidebar}
+        onSidebar={setSidebar}
       />
     )
   }
@@ -902,7 +910,7 @@ export function App() {
         )}
         {replaced && <ReplacedMap source={replaced.source} onRestore={restoreReplaced} onDismiss={() => setReplaced(null)} />}
       </div>
-      <aside className="panel">
+      <Sidebar sidebar={preferences.sidebar} onSidebar={setSidebar}>
         <Section id="generator" title="Gerador" defaultOpen>
           <GeneratorPanel
             form={form}
@@ -973,7 +981,7 @@ export function App() {
             onOpenCity={openCityForMarker}
           />
         </Section>
-      </aside>
+      </Sidebar>
       <MapCanvas
         world={world}
         layers={layers}
@@ -1016,13 +1024,7 @@ export function App() {
           <BiomeLegend theme={world.settings.theme} />
         </DockPanel>
         <DockPanel title="Configurações">
-          <PreferencesPanel
-            preferences={preferences}
-            onChange={(p) => {
-              setPreferences(p)
-              savePreferences(storage, p)
-            }}
-          />
+          <PreferencesPanel preferences={preferences} onChange={changePreferences} />
         </DockPanel>
         <ThemePicker theme={world.settings.theme} onChange={(theme) => commit(patchSettings(world, { theme }), 'Estilo do mapa alterado.', false)} />
       </MapDock>

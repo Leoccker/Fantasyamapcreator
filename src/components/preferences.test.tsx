@@ -25,7 +25,7 @@ function fields(node: ReactNode): Field[] {
 describe('preferências do editor', () => {
   it('salva e lê de volta', () => {
     const s = memory()
-    const p: Preferences = { submapZoom: false, showSubmaps: false, zoomButtons: false, zoomSpeed: 'fast' }
+    const p: Preferences = { submapZoom: false, showSubmaps: false, zoomButtons: false, zoomSpeed: 'fast', sidebar: false }
     savePreferences(s, p)
     expect(loadPreferences(s)).toEqual(p)
   })
