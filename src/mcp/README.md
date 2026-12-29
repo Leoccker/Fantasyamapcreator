@@ -56,14 +56,14 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 - **Isolamento:** cada conexão MCP ganha a sua própria sessão de mapa (memória apenas). Não há acesso a disco: `load_world`/`save_world` trocam JSON inline, e os parâmetros `filePath`/`outputPath` não existem nesse modo.
 - **Limites** (variáveis de ambiente na unit do systemd): 30 sessões no total, 3 por IP (IPv6 agrupado por /64), 10 sessões novas/min por IP, 30 min ociosa, 60 chamadas de ferramenta/min por sessão e 120 por IP, 600 requisições HTTP/min por IP, corpo de até 64 KB antes de existir sessão, render até 2048 px, desfazer até 10 passos por mapa, 10 mapas (raiz + submapas) por sessão (`MAP_MCP_MAX_MAPS`). Operações pesadas (gerar, criar submapa, importar SVG, regenerar, renderizar) rodam uma por vez numa fila global; com mais de 8 na espera, a chamada falha com "servidor ocupado".
 - **Live-preview:** `live_preview` (`start` ou `status`) só retorna `connectUrl` (`https://fablemap.app/?mcp=/mcp-live/…&token=…`). Em produção o editor só aceita bridges do mesmo domínio e pede confirmação antes de conectar por link, já que o mapa aberto passa a ser compartilhado com a sessão.
-- **Reinício do serviço:** `systemctl restart` não derruba ninguém. Ao parar, o servidor grava as sessões em `/run/fablemap-mcp` (RAM, só do serviço) e as recarrega ao voltar, com os mesmos ids, links e tokens; o Caddy segura as requisições enquanto isso. O histórico de desfazer não é guardado, e uma queda abrupta (falta de memória, `kill -9`) ou um `systemctl stop` ainda perde as sessões.
+- **Reinício do serviço:** `systemctl restart` não derruba ninguém. O servidor termina as chamadas em andamento (até 20 s), grava as sessões em `/run/fablemap-mcp` (RAM, só do serviço) e as recarrega ao voltar, com os mesmos ids, links e tokens; as chamadas que chegam nesse meio-tempo esperam na porta, que fica aberta no systemd (`fablemap-mcp.socket`). O histórico de desfazer não é guardado, e uma queda abrupta (falta de memória, `kill -9`) ou um `systemctl stop` ainda perde as sessões.
 - **Sessão expirada:** após 30 min sem uso, `/mcp` responde 404 e o cliente precisa reconectar; o mapa da sessão é descartado (o editor conectado mantém a cópia local).
 
 ### Deploy
 
 Todo push na `main` publica o site e o MCP ([deploy.yml](../../.github/workflows/deploy.yml)): roda os testes, compila, envia por SSH e reinicia o MCP só se ele ou as dependências mudaram. Se algo falhar, a execução fica vermelha na aba Actions. Para voltar a uma versão anterior, use "Re-run all jobs" na execução dela.
 
-`deploy/Caddyfile` e `deploy/fablemap-mcp.service` **não** são publicados sozinhos: aplique as mudanças deles à mão. Se o Caddy da VPS também serve outros sites, edite o `/etc/caddy/Caddyfile` em vez de copiar por cima.
+`deploy/Caddyfile`, `deploy/fablemap-mcp.service` e `deploy/fablemap-mcp.socket` **não** são publicados sozinhos: aplique as mudanças deles à mão. Se o Caddy da VPS também serve outros sites, edite o `/etc/caddy/Caddyfile` em vez de copiar por cima.
 
 Preparar a VPS (uma vez; Debian/Ubuntu com Node 20+, Caddy e rsync):
 
@@ -82,8 +82,8 @@ mkdir -p /opt/fablemap /var/www/fablemap && chown -R deploy:deploy /opt/fablemap
 echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart fablemap-mcp' > /etc/sudoers.d/fablemap-deploy
 chmod 440 /etc/sudoers.d/fablemap-deploy && visudo -cf /etc/sudoers.d/fablemap-deploy
 
-# com deploy/fablemap-mcp.service copiado para /etc/systemd/system/ e o bloco do fablemap.app no Caddyfile
-systemctl daemon-reload && systemctl enable fablemap-mcp
+# com deploy/fablemap-mcp.service e deploy/fablemap-mcp.socket copiados para /etc/systemd/system/ e o bloco do fablemap.app no Caddyfile
+systemctl daemon-reload && systemctl enable --now fablemap-mcp.socket && systemctl enable fablemap-mcp
 caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 ```
 

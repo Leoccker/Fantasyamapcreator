@@ -1,6 +1,6 @@
 // End-to-end tests for the hosted Streamable HTTP entrypoint: isolation, limits, idle sweep and per-session live-preview routes.
 import fs from 'node:fs'
-import type { AddressInfo } from 'node:net'
+import net, { type AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -194,6 +194,28 @@ describe('hosted MCP over HTTP', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  }, 30_000)
+
+  it('drain finishes calls in progress, even on a connection that had not sent its request yet', async () => {
+    const { app, base } = await startApp()
+    const { client } = await connect(base)
+    const accepted = new Promise((r) => app.server.once('connection', r))
+    const late = net.connect(Number(new URL(base).port), '127.0.0.1')
+    await accepted
+    const call = client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h-drain', kingdoms: 1 } })
+    await new Promise((r) => app.server.once('request', r))
+
+    let reply = ''
+    late.on('data', (d) => (reply += d))
+    const lateClosed = new Promise((r) => late.once('close', r))
+    const drained = app.drain(20_000)
+    late.write('POST /mcp HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}')
+    await drained
+    await lateClosed
+    expect((await call).isError).toBeFalsy()
+    expect(reply).toContain('400 Bad Request') // sem sessão: recusada pelo servidor, não cortada
+    const refused = await new Promise((r) => net.connect(Number(new URL(base).port), '127.0.0.1').once('error', r).once('connect', r))
+    expect(refused).toMatchObject({ code: 'ECONNREFUSED' })
   }, 30_000)
 
   it('does not bring back a session that went idle while the server was down', async () => {
