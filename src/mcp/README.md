@@ -56,23 +56,34 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 - **Isolamento:** cada conexão MCP ganha a sua própria sessão de mapa (memória apenas). Não há acesso a disco: `load_world`/`save_world` trocam JSON inline, e os parâmetros `filePath`/`outputPath` não existem nesse modo.
 - **Limites** (variáveis de ambiente na unit do systemd): 30 sessões no total, 3 por IP (IPv6 agrupado por /64), 10 sessões novas/min por IP, 30 min ociosa, 60 chamadas de ferramenta/min por sessão e 120 por IP, 600 requisições HTTP/min por IP, corpo de até 64 KB antes de existir sessão, render até 2048 px, desfazer até 10 passos por mapa, 10 mapas (raiz + submapas) por sessão (`MAP_MCP_MAX_MAPS`). Operações pesadas (gerar, criar submapa, importar SVG, regenerar, renderizar) rodam uma por vez numa fila global; com mais de 8 na espera, a chamada falha com "servidor ocupado".
 - **Live-preview:** `live_preview` (`start` ou `status`) só retorna `connectUrl` (`https://fablemap.app/?mcp=/mcp-live/…&token=…`). Em produção o editor só aceita bridges do mesmo domínio e pede confirmação antes de conectar por link, já que o mapa aberto passa a ser compartilhado com a sessão.
+- **Reinício do serviço:** `systemctl restart` não derruba ninguém. Ao parar, o servidor grava as sessões em `/run/fablemap-mcp` (RAM, só do serviço) e as recarrega ao voltar, com os mesmos ids, links e tokens; o Caddy segura as requisições enquanto isso. O histórico de desfazer não é guardado, e uma queda abrupta (falta de memória, `kill -9`) ou um `systemctl stop` ainda perde as sessões.
 - **Sessão expirada:** após 30 min sem uso, `/mcp` responde 404 e o cliente precisa reconectar; o mapa da sessão é descartado (o editor conectado mantém a cópia local).
 
-Deploy (Debian/Ubuntu, Node 20+ e Caddy instalados):
+### Deploy
+
+Todo push na `main` publica o site e o MCP ([deploy.yml](../../.github/workflows/deploy.yml)): roda os testes, compila, envia por SSH e reinicia o MCP só se ele ou as dependências mudaram. Se algo falhar, a execução fica vermelha na aba Actions. Para voltar a uma versão anterior, use "Re-run all jobs" na execução dela.
+
+`deploy/Caddyfile` e `deploy/fablemap-mcp.service` **não** são publicados sozinhos: aplique as mudanças deles à mão. Se o Caddy da VPS também serve outros sites, edite o `/etc/caddy/Caddyfile` em vez de copiar por cima.
+
+Preparar a VPS (uma vez; Debian/Ubuntu com Node 20+, Caddy e rsync):
 
 ```bash
-# na sua máquina
-npm run build && npm run mcp:build
-rsync -avz --delete dist/ usuario@VPS:/var/www/fablemap/
-rsync -avz --delete dist-mcp deploy package.json package-lock.json usuario@VPS:/opt/fablemap/
+# na sua máquina: uma chave só para o deploy; a privada vai para o segredo VPS_SSH_KEY do GitHub
+ssh-keygen -t ed25519 -N '' -C fablemap-deploy -f ~/.ssh/fablemap_deploy
+gh secret set VPS_SSH_KEY < ~/.ssh/fablemap_deploy
 
-# na VPS (uma vez; depois só o npm ci quando mudarem dependências)
-cd /opt/fablemap && sudo npm ci --omit=dev
-sudo cp deploy/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
-sudo cp deploy/fablemap-mcp.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo systemctl enable --now fablemap-mcp
-curl -s https://fablemap.app/mcp -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+# na VPS, como root: o usuário deploy só escreve nestas pastas e só reinicia este serviço
+useradd --create-home --shell /bin/bash deploy
+install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+echo 'restrict <conteúdo de fablemap_deploy.pub>' > /home/deploy/.ssh/authorized_keys
+chown deploy:deploy /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys
+mkdir -p /opt/fablemap /var/www/fablemap && chown -R deploy:deploy /opt/fablemap /var/www/fablemap
+echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart fablemap-mcp' > /etc/sudoers.d/fablemap-deploy
+chmod 440 /etc/sudoers.d/fablemap-deploy && visudo -cf /etc/sudoers.d/fablemap-deploy
+
+# com deploy/fablemap-mcp.service copiado para /etc/systemd/system/ e o bloco do fablemap.app no Caddyfile
+systemctl daemon-reload && systemctl enable fablemap-mcp
+caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 ```
 
 No Claude, adicione o conector com a URL `https://fablemap.app/mcp` (sem autenticação).

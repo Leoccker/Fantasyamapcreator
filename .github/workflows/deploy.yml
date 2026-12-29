@@ -1,0 +1,70 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run mcp:build
+
+      - name: Configure SSH
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          # the server's public host key, so a fake server is refused; update it if the VPS is reinstalled
+          HOST_KEY: fablemap.app ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJAf2qXg7/nAmi2njtAoiYXypcp9AWsMZLN94fnTKFCm
+        run: |
+          [ -n "$KEY" ] || { echo "Set the VPS_SSH_KEY secret (see src/mcp/README.md)."; exit 1; }
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          printf 'Host fablemap.app\n  User deploy\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' > ~/.ssh/config
+
+      - name: Publish the MCP server
+        run: |
+          rsync -rpc --chmod=D755,F644 dist-mcp package.json package-lock.json fablemap.app:/opt/fablemap/
+          # Each marker is written only after its step worked, so a failed run is completed by the next one.
+          # npm ci empties node_modules, and its marker with it.
+          ssh fablemap.app 'set -e
+            cd /opt/fablemap
+            cmp -s package-lock.json node_modules/.deployed-lock || {
+              npm ci --omit=dev
+              cp package-lock.json node_modules/.deployed-lock
+            }
+            version=$(cat dist-mcp/http.js package-lock.json | sha256sum)
+            [ "$version" = "$(cat .running 2>/dev/null)" ] || {
+              sudo -n /usr/bin/systemctl restart fablemap-mcp
+              echo "$version" > .running
+            }'
+
+      - name: Publish the site
+        # new files go live together at the end, and the old ones are removed only after that
+        run: rsync -rpc --chmod=D755,F644 --delay-updates --delete-delay dist/ fablemap.app:/var/www/fablemap/
+
+      - name: Check that both are up
+        run: |
+          curl -fsS --retry 5 https://fablemap.app/ | cmp - dist/index.html
+          # a request without a session is refused with 400 by the server itself; Caddy answers 502 if it is down
+          code=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' https://fablemap.app/mcp)
+          [ "$code" = 400 ] || { echo "/mcp answered $code"; exit 1; }
