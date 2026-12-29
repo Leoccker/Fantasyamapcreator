@@ -16,6 +16,8 @@ fablemap.app {
 		# flush imediato: /mcp e /mcp-live/*/events são streams SSE
 		reverse_proxy 127.0.0.1:8787 {
 			flush_interval -1
+			# espera o serviço voltar de um reinício em vez de responder 502
+			lb_try_duration 30s
 		}
 	}
 

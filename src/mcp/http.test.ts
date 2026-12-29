@@ -1,8 +1,12 @@
 // End-to-end tests for the hosted Streamable HTTP entrypoint: isolation, limits, idle sweep and per-session live-preview routes.
+import fs from 'node:fs'
 import type { AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { configFromEnv, createHttpApp, createQueue, ipKey, type HttpConfig } from './http'
 import { parseTextContent } from './testHarness'
 
@@ -148,6 +152,87 @@ describe('hosted MCP over HTTP', () => {
     const otherSave = await other.client.callTool({ name: 'save_world', arguments: {} })
     expect(otherSave.isError).toBe(true)
   }, 60_000)
+
+  it('resumes sessions after a restart: same MCP client, live-preview link, maps and revisions', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-state-'))
+    try {
+      const first = await startApp()
+      const { client, transport } = await connect(first.base)
+      await client.callTool({ name: 'generate_world', arguments: { size: 'small', seed: 'h-restart', kingdoms: 2 } })
+      await client.callTool({ name: 'create_submap', arguments: { crop: { minX: 100, minY: 100, maxX: 500, maxY: 350 }, size: 'small', detail: 0 } })
+      const maps = await client.callTool({ name: 'manage_submaps', arguments: { action: 'list' } })
+      const live = new URL(parseTextContent(await client.callTool({ name: 'live_preview', arguments: {} })).connectUrl)
+      const world = (base: string) =>
+        fetch(`${base}${live.searchParams.get('mcp')}/world`, { headers: { Authorization: `Bearer ${live.searchParams.get('token')}` } }).then(async (r) => {
+          const ev = await r.json()
+          return { ...ev, worldJson: JSON.parse(ev.worldJson) } // a ordem das chaves pode mudar
+        })
+      const before = await world(first.base)
+      expect(before.worldJson.points.length).toBeGreaterThan(0)
+
+      first.app.saveSessions(dir)
+      const port = Number(new URL(first.base).port)
+      first.app.server.closeAllConnections()
+      await new Promise<void>((r) => first.app.server.close(() => r()))
+      await new Promise((r) => setTimeout(r, 50)) // o cliente percebe as conexões fechadas
+      fs.writeFileSync(path.join(dir, 'ruim.json'), '{quebrado')
+
+      const app = createHttpApp({ ...configFromEnv({}), publicUrl: 'https://fablemap.test' })
+      apps.push(app)
+      await app.restoreSessions(dir)
+      expect(fs.readdirSync(dir)).toEqual([])
+      await new Promise<void>((r) => app.server.listen(port, '127.0.0.1', r))
+
+      // O mesmo cliente, sem novo initialize.
+      const sessionId = transport.sessionId
+      expect(await client.callTool({ name: 'manage_submaps', arguments: { action: 'list' } })).toEqual(maps)
+      expect(transport.sessionId).toBe(sessionId)
+      expect(await world(first.base)).toEqual(before)
+      const edit = await client.callTool({ name: 'update_settings', arguments: { title: 'Depois do reinício' } })
+      expect(edit.isError).toBeFalsy()
+      expect((await world(first.base)).rev).toBeGreaterThan(before.rev)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('does not bring back a session that went idle while the server was down', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-state-'))
+    try {
+      let t = 1_000_000
+      const { app, base } = await startApp({ idleMs: 60_000 }, () => t)
+      await connect(base)
+      app.saveSessions(dir)
+      t += 61_000
+      const next = createHttpApp({ ...configFromEnv({}), idleMs: 60_000 }, () => t)
+      apps.push(next)
+      await next.restoreSessions(dir)
+      expect(next.entries.size).toBe(0)
+      expect(fs.readdirSync(dir)).toEqual([])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('frees the slot of a session that fails to come back, and still restores the others', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-state-'))
+    const connectSpy = vi.spyOn(McpServer.prototype, 'connect')
+    try {
+      const { app, base } = await startApp()
+      await connect(base)
+      await connect(base)
+      app.saveSessions(dir)
+      const next = createHttpApp(configFromEnv({}))
+      apps.push(next)
+      connectSpy.mockRejectedValueOnce(new Error('falha simulada'))
+      await next.restoreSessions(dir)
+      expect(next.entries.size).toBe(1)
+      expect(fs.readdirSync(dir)).toEqual([])
+    } finally {
+      connectSpy.mockRestore()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 
   it('caps the number of maps per session', async () => {
     const { base } = await startApp({ maxMaps: 2 })

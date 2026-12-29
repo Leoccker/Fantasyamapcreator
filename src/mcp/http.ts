@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Hosted entrypoint: Streamable HTTP MCP for anonymous visitors plus per-session live-preview, served on 127.0.0.1 behind Caddy.
 import { randomBytes, randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import { readJsonBody, sendJson, type LiveBridge } from './liveBridge'
 import { createMapMcpServer } from './server'
+import { MapSession, type SessionSnapshot } from './session'
 
 export interface HttpConfig {
   port: number
@@ -27,6 +30,8 @@ export interface HttpConfig {
   maxMaps: number
   /** Operações pesadas aguardando na fila global antes de recusar com "servidor ocupado". */
   maxWaiting: number
+  /** Pasta onde as sessões esperam um reinício (o systemd define RUNTIME_DIRECTORY); null = perdem-se. */
+  stateDir: string | null
 }
 
 /** Um `initialize` real tem poucos KB; sem sessão válida não há motivo para aceitar corpos grandes. */
@@ -51,6 +56,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): HttpConfig 
     historyLimit: int('MAP_MCP_HISTORY', 10),
     maxMaps: int('MAP_MCP_MAX_MAPS', 10),
     maxWaiting: int('MAP_MCP_MAX_WAITING', 8),
+    stateDir: env.RUNTIME_DIRECTORY || null,
   }
 }
 
@@ -126,6 +132,27 @@ interface Entry {
   closed: boolean
   transport: StreamableHTTPServerTransport
   bridge: LiveBridge
+  session: MapSession
+}
+
+/** Um arquivo por sessão em `stateDir`. */
+interface SavedSession {
+  id: string
+  key: string
+  ip: string
+  last: number
+  token: string
+  session: SessionSnapshot
+}
+
+/**
+ * Deixa o transporte como se o `initialize` já tivesse acontecido, para o cliente seguir com o id que tem.
+ * O SDK não oferece isso; o teste de reinício em http.test.ts acusa se uma versão nova mudar esses campos.
+ */
+function resumeTransport(transport: StreamableHTTPServerTransport, id: string): void {
+  const inner = (transport as unknown as { _webStandardTransport: { sessionId?: string; _initialized: boolean } })._webStandardTransport
+  inner.sessionId = id
+  inner._initialized = true
 }
 
 function rpcError(res: ServerResponse, status: number, message: string, headers?: Record<string, string>): void {
@@ -177,9 +204,23 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
     if (lim.inits.full()) return rpcError(res, 429, 'Muitas conexões novas em pouco tempo; aguarde um minuto.')
     lim.inits.hit()
 
-    const calls = minuteWindow(cfg.callsPerMin, now)
+    const { e, mcp } = openEntry(ip)
+    try {
+      await mcp.connect(e.transport)
+      await e.transport.handleRequest(req, res, body)
+    } catch (err) {
+      await dispose(e)
+      if (!res.headersSent) rpcError(res, 500, err instanceof Error ? err.message : 'Erro interno.')
+      return
+    }
+    if (!e.id) await dispose(e) // initialize recusado pelo transporte: não ocupa vaga
+  }
 
-    const key = randomBytes(18).toString('base64url')
+  /** Cria a sessão (ou recria uma salva) e já a registra, então inicializações concorrentes contam nos limites. */
+  function openEntry(ip: string, saved?: SavedSession) {
+    const lim = limitsFor(ip)
+    const calls = minuteWindow(cfg.callsPerMin, now)
+    const key = saved?.key ?? randomBytes(18).toString('base64url')
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
@@ -187,10 +228,12 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
         byId.set(id, e)
       },
     })
-    const { server: mcp, liveBridge } = createMapMcpServer({
+    const { server: mcp, session, liveBridge } = createMapMcpServer({
+      session: saved && MapSession.restore(saved.session, cfg.historyLimit, cfg.maxMaps),
       remote: {
         publicUrl: cfg.publicUrl,
         mount: `/mcp-live/${key}`,
+        token: saved?.token,
         historyLimit: cfg.historyLimit,
         maxMaps: cfg.maxMaps,
         run,
@@ -202,21 +245,48 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
         },
       },
     })
-    // Registrada antes do primeiro await: inicializações concorrentes já contam nos limites.
-    const e: Entry = { key, ip, last: now(), closed: false, transport, bridge: liveBridge }
+    const e: Entry = { id: saved?.id, key, ip, last: saved?.last ?? now(), closed: false, transport, bridge: liveBridge, session }
+    if (saved) {
+      resumeTransport(transport, saved.id)
+      byId.set(saved.id, e)
+    }
     entries.add(e)
     byKey.set(key, e)
     transport.onclose = () => void dispose(e)
+    return { e, mcp }
+  }
 
-    try {
-      await mcp.connect(transport)
-      await transport.handleRequest(req, res, body)
-    } catch (err) {
-      await dispose(e)
-      if (!res.headersSent) rpcError(res, 500, err instanceof Error ? err.message : 'Erro interno.')
-      return
+  /** Síncrono de propósito: nenhuma edição entra entre salvar e encerrar o processo. */
+  function saveSessions(dir: string): void {
+    for (const { id, key, ip, last, bridge, session } of entries) {
+      const token = bridge.status().token
+      if (!id || !token) continue
+      try {
+        const saved: SavedSession = { id, key, ip, last, token, session: session.snapshot() }
+        fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(saved), { mode: 0o600 })
+      } catch (err) {
+        console.error('[fantasy-map-creator-http] sessão não salva:', err)
+      }
     }
-    if (!e.id) await dispose(e) // initialize recusado pelo transporte: não ocupa vaga
+  }
+
+  async function restoreSessions(dir: string): Promise<void> {
+    for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      const file = path.join(dir, name)
+      let e: Entry | undefined
+      try {
+        const raw = fs.readFileSync(file, 'utf8')
+        fs.unlinkSync(file) // antes de interpretar: um arquivo ruim não pode derrubar o serviço em laço
+        const saved = JSON.parse(raw) as SavedSession
+        if (now() - saved.last > cfg.idleMs) continue
+        const opened = openEntry(saved.ip, saved)
+        e = opened.e
+        await opened.mcp.connect(e.transport)
+      } catch (err) {
+        if (e) await dispose(e) // não ocupa vaga
+        console.error('[fantasy-map-creator-http] sessão não restaurada:', err)
+      }
+    }
   }
 
   async function handleMcp(req: IncomingMessage, res: ServerResponse, ip: string): Promise<void> {
@@ -291,7 +361,7 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
     await Promise.all([...entries].map(dispose))
   }
 
-  return { server, sweep, closeAll, entries }
+  return { server, sweep, closeAll, saveSessions, restoreSessions, entries }
 }
 
 async function main(): Promise<void> {
@@ -299,13 +369,13 @@ async function main(): Promise<void> {
   const app = createHttpApp(cfg)
   setInterval(() => void app.sweep(), 30_000).unref()
   const shutdown = () => {
-    void app.closeAll().finally(() => {
-      app.server.close(() => process.exit(0))
-      app.server.closeAllConnections()
-    })
+    // Sem fechar as sessões uma a uma: um 404 nesse meio-tempo faria o cliente desistir da sessão salva.
+    if (cfg.stateDir) app.saveSessions(cfg.stateDir)
+    process.exit(0)
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
+  if (cfg.stateDir) await app.restoreSessions(cfg.stateDir)
   app.server.listen(cfg.port, '127.0.0.1', () => {
     console.error(`[fantasy-map-creator-http] ouvindo em 127.0.0.1:${cfg.port} (público: ${cfg.publicUrl})`)
   })

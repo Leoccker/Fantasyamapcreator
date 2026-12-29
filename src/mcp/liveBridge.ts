@@ -401,11 +401,11 @@ export class LiveBridge {
    * Modo hospedado: ativa o bridge sem abrir porta nem gravar registro em disco. Um servidor HTTP externo
    * encaminha as requisições de `mount` para `handle()`.
    */
-  attach(opts: { mount: string; appUrl: string }): void {
+  attach(opts: { mount: string; appUrl: string; token?: string }): void {
     if (this.running) throw new Error('Live-preview já ativo; use `stop` antes de reanexar.')
     this.mount = opts.mount
     this.activeAppUrl = opts.appUrl
-    this.activeToken = crypto.randomBytes(16).toString('hex')
+    this.activeToken = opts.token ?? crypto.randomBytes(16).toString('hex')
     this.activate()
   }
 

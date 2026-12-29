@@ -21,4 +21,8 @@ function mcpLiveDiscoveryPlugin(): Plugin {
   }
 }
 
-export default defineConfig({ plugins: [react(), mcpLiveDiscoveryPlugin()], test: { environment: 'node' } })
+export default defineConfig({
+  plugins: [react(), mcpLiveDiscoveryPlugin()],
+  // gerar mundos grandes passa dos 5 s padrão numa máquina ocupada ou no CI
+  test: { environment: 'node', testTimeout: 30_000 },
+})
