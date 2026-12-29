@@ -12,6 +12,7 @@ Editor web para criar mapas de fantasia em múltiplos estilos visuais (pergaminh
 - **Lugares**: marcadores (cidades, castelos, masmorras…), ícones próprios e rótulos com notas.
 - **Camadas** liga/desliga, grade, escala, rosa dos ventos e moldura.
 - **Configurações** do editor, salvas no navegador: mostrar submapas no mapa, entrar e sair deles com o zoom, botões e velocidade do zoom.
+- **Barra lateral** ocultável pela flecha no canto dela, no mapa e nas cidades.
 - **Importar SVG** como contorno da terra.
 - **Exportar** em PNG, SVG ou `.json` (reabre no editor); salvamento automático no navegador.
 - **Desfazer/refazer** (`Ctrl+Z` / `Ctrl+Shift+Z` ou `Ctrl+Y`).

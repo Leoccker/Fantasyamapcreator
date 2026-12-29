@@ -112,7 +112,7 @@ describe('interface de mapas de cidades', () => {
     const marker = w1.markers.find((m) => m.id === sel.id)!
     const city = createCityForMarker(w1, marker, { name: 'Solária', iconics: ['academy', 'cathedral'] })
 
-    const render = (zoomButtons: boolean) => renderToStaticMarkup(
+    const render = (zoomButtons: boolean, sidebar = true) => renderToStaticMarkup(
       <CityView
         city={city}
         theme="parchment"
@@ -129,6 +129,8 @@ describe('interface de mapas de cidades', () => {
         onDeleteCity={noop}
         onReturnToWorld={noop}
         onStatus={noop}
+        sidebar={sidebar}
+        onSidebar={noop}
       />,
     )
     const html = render(true)
@@ -137,6 +139,9 @@ describe('interface de mapas de cidades', () => {
     expect(html).toContain('class="map-area"')
     expect(html).toContain('Ver mapa inteiro')
     expect(render(false)).not.toContain('zoom-controls')
+    expect(html).toMatch(/<div id="sidebar" class="panel">/)
+    expect(render(true, false)).toMatch(/<div id="sidebar" class="panel" hidden="">/)
+    expect(render(true, false)).toContain('title="Mostrar barra lateral"')
     expect(html).toContain('Prédios Icônicos (2)')
     expect(html).toContain('Bairros e POIs (RPG)')
     expect(html).toContain('Exportar PNG')

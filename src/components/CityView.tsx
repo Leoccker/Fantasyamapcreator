@@ -26,10 +26,11 @@ import { renderCityPng, renderCitySvg } from '../render/cityExport'
 import { CityCanvas, type CityFocus, type CityTool } from './CityCanvas'
 import { CitySidebar } from './CitySidebar'
 import { DockPanel, MapDock } from './MapDock'
+import type { SidebarProps } from './Sidebar'
 import { StatusMessage, type Status } from './StatusMessage'
 import { ThemePicker } from './ThemePicker'
 
-interface Props {
+interface Props extends SidebarProps {
   city: CityRecord
   theme: Theme
   zoomButtons: boolean
@@ -81,6 +82,8 @@ export function CityView({
   onDeleteCity,
   onReturnToWorld,
   onStatus,
+  sidebar,
+  onSidebar,
 }: Props) {
   const [layers, setLayers] = useState<CityLayers>(DEFAULT_CITY_LAYERS)
   const [tool, setTool] = useState<CityTool>('select')
@@ -272,6 +275,8 @@ export function CityView({
       </div>
 
       <CitySidebar
+        sidebar={sidebar}
+        onSidebar={onSidebar}
         city={city}
         layout={layout}
         tool={tool}

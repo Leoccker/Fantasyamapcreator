@@ -25,9 +25,10 @@ import { TEXT_LIMITS } from '../core/world'
 import type { CityTool } from './CityCanvas'
 import { DraftInput } from './DraftInput'
 import { Section } from './Section'
+import { Sidebar, type SidebarProps } from './Sidebar'
 import { Select } from './Select'
 
-interface Props {
+interface Props extends SidebarProps {
   city: CityRecord
   layout: CityLayout
   tool: CityTool
@@ -51,6 +52,8 @@ const radToDeg = (rad: number) => Math.round(((rad * 180) / Math.PI + 360) % 360
 const degToRad = (deg: number) => ((deg % 360) * Math.PI) / 180
 
 export function CitySidebar({
+  sidebar,
+  onSidebar,
   city,
   layout,
   tool,
@@ -76,7 +79,7 @@ export function CitySidebar({
   const selectedWard = selection?.type === 'ward' ? layout.wards.find((w) => w.id === selection.id) : undefined
 
   return (
-    <aside className="panel">
+    <Sidebar sidebar={sidebar} onSidebar={onSidebar}>
       <Section id="city-gen" title="Cidade" defaultOpen>
         <div className="gen-form">
           <DraftInput
@@ -418,6 +421,6 @@ export function CitySidebar({
           )}
         </div>
       </Section>
-    </aside>
+    </Sidebar>
   )
 }
