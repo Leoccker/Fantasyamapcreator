@@ -14,7 +14,7 @@ import {
   setNodeWorld,
   type SubmapTree,
 } from '../core/submapTree'
-import type { World } from '../core/world'
+import { parseWorldObject, toSerializable, type World } from '../core/world'
 
 export interface SessionStatus {
   hasWorld: boolean
@@ -54,13 +54,22 @@ export interface SessionChangeEvent {
   replaced: boolean
 }
 
+/** Sessão em JSON, para sobreviver a um reinício do servidor hospedado. */
+export interface SessionSnapshot {
+  id: string
+  revision: number
+  activeId: string | null
+  displaced: string | null
+  /** Pais antes dos filhos. */
+  maps: { id: string; parentId: string | null; crop?: CropRect; edited: boolean; rev: number; world: unknown }[]
+}
+
 /** Motivos com que uma aba sem `mapId` substitui o mundo inteiro. */
 export const BROWSER_REPLACE_REASONS: ReadonlySet<string> = new Set(['browser_replace', 'browser_sync', 'browser_keep'])
 
 const MISSING_MAP = 'Este submapa não existe mais no servidor.'
 
 export class MapSession {
-  readonly id = crypto.randomUUID()
   private maps: SubmapTree | null = null
   private paths = new Map<string, string>()
   private revs = new Map<string, number>()
@@ -74,7 +83,44 @@ export class MapSession {
   constructor(
     private readonly historyLimit = 50,
     readonly maxMaps = 50,
+    readonly id: string = crypto.randomUUID(),
   ) {}
+
+  /** Os mapas como estão agora; o desfazer fica de fora, porque guarda até `historyLimit` cópias de cada mapa. */
+  snapshot(): SessionSnapshot {
+    return {
+      id: this.id,
+      revision: this.revision,
+      activeId: this.mapId,
+      displaced: this.displaced,
+      maps: Object.values(this.maps?.nodes ?? {}).map((n) => ({
+        id: n.id,
+        parentId: n.parentId,
+        crop: n.crop,
+        edited: n.edited,
+        rev: this.nodeRev(n.id),
+        world: toSerializable(n.world),
+      })),
+    }
+  }
+
+  /** Mantém id e revisões, então uma aba conectada continua de onde estava. */
+  static restore(snap: SessionSnapshot, historyLimit?: number, maxMaps?: number): MapSession {
+    const session = new MapSession(historyLimit, maxMaps, snap.id)
+    session.revision = snap.revision
+    session.displaced = snap.displaced
+    for (const { id, parentId, crop, edited, rev, world: raw } of snap.maps) {
+      const world = parseWorldObject(raw)
+      const history = createHistory<World>(session.historyLimit)
+      session.maps =
+        session.maps && parentId !== null
+          ? insertChild(session.maps, parentId, { id, world, crop, edited, history })
+          : createSubmapTree(world, edited, history, id)
+      session.revs.set(id, rev)
+    }
+    if (session.maps && snap.activeId) session.maps = { ...session.maps, activeId: snap.activeId }
+    return session
+  }
 
   get tree(): SubmapTree | null {
     return this.maps

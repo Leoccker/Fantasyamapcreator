@@ -35,6 +35,7 @@ const IS_PROD = import.meta.env.PROD
 const DEFAULT_BRIDGE_URL = IS_PROD ? '' : 'http://127.0.0.1:4175'
 const DISCOVER_ENDPOINT = '/__mcp_live'
 const DISCOVER_INTERVAL_MS = 1500
+const REOPEN_DELAY_MS = 5000
 
 export interface LiveInstanceInfo {
   url: string
@@ -238,6 +239,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
   const [autoFollow, setAutoFollowState] = useState(initial.autoFollow)
   const [pendingCount, setPendingCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [lastActivity, setLastActivity] = useState<string | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
   const [instances, setInstances] = useState<LiveInstanceInfo[]>([])
@@ -763,6 +765,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
     setError(null)
 
     let closed = false
+    let reopen: ReturnType<typeof setTimeout> | undefined
     const es = new EventSource(streamUrl)
 
     es.onopen = () => {
@@ -818,6 +821,8 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       connRef.current.state = 'error'
       setState('error')
       setError('Sem conexão com o servidor MCP (reconectando...).')
+      // Uma resposta de erro (502 num reinício) fecha o EventSource de vez; só a queda da conexão ele retoma sozinho.
+      if (es.readyState === EventSource.CLOSED) reopen = setTimeout(() => setAttempt((n) => n + 1), REOPEN_DELAY_MS)
       // Se o servidor MCP parou ou reiniciou com outro token, atualiza automaticamente sem precisar abrir outro link.
       void probeLocalBridge().then((info) => {
         if (closed || !info) return
@@ -836,9 +841,10 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
 
     return () => {
       closed = true
+      clearTimeout(reopen)
       es.close()
     }
-  }, [active, url, token, connect, applyOutcome, pull, receiveTree, stateFor])
+  }, [active, url, token, attempt, connect, applyOutcome, pull, receiveTree, stateFor])
 
   const disconnect = useCallback(() => {
     setManualDisconnect(true)

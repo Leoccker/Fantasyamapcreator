@@ -15,6 +15,10 @@ Environment=NODE_OPTIONS=--max-old-space-size=4096
 # MAP_MCP_MAX_BODY_MB=12 MAP_MCP_HISTORY=10 MAP_MCP_MAX_WAITING=8 MAP_MCP_MAX_MAPS=10
 Restart=always
 RestartSec=2
+# As sessões passam pelo reinício em /run (RAM), nunca em disco; `systemctl stop` as apaga.
+RuntimeDirectory=fablemap-mcp
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 
 # Isolamento: usuário efêmero, disco somente leitura, /tmp privado (fonts.ts grava as fontes lá na 1ª renderização).
 DynamicUser=yes

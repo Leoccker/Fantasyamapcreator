@@ -41,6 +41,8 @@ export interface RemoteOptions {
   publicUrl: string
   /** Prefixo do live-preview desta sessão (ex.: /mcp-live/<chave>). */
   mount: string
+  /** Token do live-preview de uma sessão restaurada; ausente = novo. */
+  token?: string
   /** Fila global de operações pesadas, compartilhada por todas as sessões. */
   run<T>(fn: () => Promise<T>): Promise<T>
   /** Limite de taxa: false recusa a chamada de ferramenta. */
@@ -64,7 +66,7 @@ export function createMapMcpServer(options: CreateServerOptions = {}): { server:
   const session = options.session ?? new MapSession(remote?.historyLimit, remote?.maxMaps)
   const liveBridge = options.liveBridge ?? new LiveBridge(session)
   const workdir = remote ? undefined : (options.workdir ?? process.env.MAP_MCP_WORKDIR)
-  if (remote) liveBridge.attach({ mount: remote.mount, appUrl: remote.publicUrl })
+  if (remote) liveBridge.attach({ mount: remote.mount, appUrl: remote.publicUrl, token: remote.token })
 
   const server = new McpServer({
     name: 'fantasy-map-creator',
