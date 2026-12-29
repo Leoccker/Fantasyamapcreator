@@ -12,6 +12,7 @@ import {
   markApplied,
   pauseSync,
   queuePush,
+  reopenDelay,
   resumeSync,
   sanitizeBridgeUrl,
 } from './useLiveSync'
@@ -116,6 +117,12 @@ describe('useLiveSync state & stream helpers', () => {
     expect(resumeSync(state)).toEqual({ action: 'push' })
     expect(state.uiRev).toBe(3)
     expect(state.queuedPush?.world).toBe(edited)
+  })
+})
+
+describe('reopenDelay', () => {
+  it('starts at 5 s and doubles up to one minute, however long the server refuses', () => {
+    expect([0, 1, 2, 3, 4, 5000].map(reopenDelay)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000])
   })
 })
 

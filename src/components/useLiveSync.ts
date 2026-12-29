@@ -35,7 +35,9 @@ const IS_PROD = import.meta.env.PROD
 const DEFAULT_BRIDGE_URL = IS_PROD ? '' : 'http://127.0.0.1:4175'
 const DISCOVER_ENDPOINT = '/__mcp_live'
 const DISCOVER_INTERVAL_MS = 1500
-const REOPEN_DELAY_MS = 5000
+
+/** Espera antes de reabrir a conexão: 5 s, dobrando a cada falha seguida até 1 min (a sessão pode ter expirado de vez). */
+export const reopenDelay = (failures: number): number => Math.min(5000 * 2 ** failures, 60_000)
 
 export interface LiveInstanceInfo {
   url: string
@@ -240,6 +242,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
   const [pendingCount, setPendingCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const failuresRef = useRef(0)
   const [lastActivity, setLastActivity] = useState<string | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
   const [instances, setInstances] = useState<LiveInstanceInfo[]>([])
@@ -703,6 +706,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       )
       return
     }
+    failuresRef.current = 0
     setManualDisconnect(false)
     setUrl(cleanUrl)
     setToken(cleanToken)
@@ -769,6 +773,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
     const es = new EventSource(streamUrl)
 
     es.onopen = () => {
+      failuresRef.current = 0
       genRef.current++
       syncedRef.current = false
       treeRef.current = null
@@ -822,7 +827,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       setState('error')
       setError('Sem conexão com o servidor MCP (reconectando...).')
       // Uma resposta de erro (502 num reinício) fecha o EventSource de vez; só a queda da conexão ele retoma sozinho.
-      if (es.readyState === EventSource.CLOSED) reopen = setTimeout(() => setAttempt((n) => n + 1), REOPEN_DELAY_MS)
+      if (es.readyState === EventSource.CLOSED) reopen = setTimeout(() => setAttempt((n) => n + 1), reopenDelay(failuresRef.current++))
       // Se o servidor MCP parou ou reiniciou com outro token, atualiza automaticamente sem precisar abrir outro link.
       void probeLocalBridge().then((info) => {
         if (closed || !info) return

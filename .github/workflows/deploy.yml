@@ -43,15 +43,22 @@ jobs:
 
       - name: Publish the MCP server
         run: |
-          rsync -rpc --chmod=D755,F644 dist-mcp package.json package-lock.json fablemap.app:/opt/fablemap/
+          # Everything is prepared in next/, away from the running server, and swapped in just before the restart.
+          rsync -rpc --chmod=D755,F644 dist-mcp package.json package-lock.json fablemap.app:/opt/fablemap/next/
           # Each marker is written only after its step worked, so a failed run is completed by the next one.
-          # npm ci empties node_modules, and its marker with it.
           ssh fablemap.app 'set -e
             cd /opt/fablemap
-            cmp -s package-lock.json node_modules/.deployed-lock || {
-              npm ci --omit=dev
-              cp package-lock.json node_modules/.deployed-lock
+            cmp -s next/package-lock.json node_modules/.deployed-lock || {
+              npm ci --omit=dev --prefix next
+              cp next/package-lock.json next/node_modules/.deployed-lock
+              rm -rf old_modules
+              [ ! -e node_modules ] || mv node_modules old_modules
+              mv next/node_modules node_modules
+              rm -rf old_modules
             }
+            rm -rf dist-mcp
+            mv next/dist-mcp dist-mcp
+            cp next/package.json next/package-lock.json .
             version=$(cat dist-mcp/http.js package-lock.json | sha256sum)
             [ "$version" = "$(cat .running 2>/dev/null)" ] || {
               sudo -n /usr/bin/systemctl restart fablemap-mcp

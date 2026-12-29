@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { configFromEnv, createHttpApp, createQueue, ipKey, type HttpConfig } from './http'
 import { parseTextContent } from './testHarness'
 
@@ -209,6 +210,26 @@ describe('hosted MCP over HTTP', () => {
       expect(next.entries.size).toBe(0)
       expect(fs.readdirSync(dir)).toEqual([])
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('frees the slot of a session that fails to come back, and still restores the others', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-state-'))
+    const connectSpy = vi.spyOn(McpServer.prototype, 'connect')
+    try {
+      const { app, base } = await startApp()
+      await connect(base)
+      await connect(base)
+      app.saveSessions(dir)
+      const next = createHttpApp(configFromEnv({}))
+      apps.push(next)
+      connectSpy.mockRejectedValueOnce(new Error('falha simulada'))
+      await next.restoreSessions(dir)
+      expect(next.entries.size).toBe(1)
+      expect(fs.readdirSync(dir)).toEqual([])
+    } finally {
+      connectSpy.mockRestore()
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

@@ -246,12 +246,12 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
       },
     })
     const e: Entry = { id: saved?.id, key, ip, last: saved?.last ?? now(), closed: false, transport, bridge: liveBridge, session }
+    if (saved) {
+      resumeTransport(transport, saved.id)
+      byId.set(saved.id, e)
+    }
     entries.add(e)
     byKey.set(key, e)
-    if (saved) {
-      byId.set(saved.id, e)
-      resumeTransport(transport, saved.id)
-    }
     transport.onclose = () => void dispose(e)
     return { e, mcp }
   }
@@ -273,14 +273,17 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
   async function restoreSessions(dir: string): Promise<void> {
     for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) {
       const file = path.join(dir, name)
+      let e: Entry | undefined
       try {
         const raw = fs.readFileSync(file, 'utf8')
         fs.unlinkSync(file) // antes de interpretar: um arquivo ruim não pode derrubar o serviço em laço
         const saved = JSON.parse(raw) as SavedSession
         if (now() - saved.last > cfg.idleMs) continue
-        const { e, mcp } = openEntry(saved.ip, saved)
-        await mcp.connect(e.transport)
+        const opened = openEntry(saved.ip, saved)
+        e = opened.e
+        await opened.mcp.connect(e.transport)
       } catch (err) {
+        if (e) await dispose(e) // não ocupa vaga
         console.error('[fantasy-map-creator-http] sessão não restaurada:', err)
       }
     }

@@ -73,7 +73,8 @@ ssh-keygen -t ed25519 -N '' -C fablemap-deploy -f ~/.ssh/fablemap_deploy
 gh secret set VPS_SSH_KEY < ~/.ssh/fablemap_deploy
 
 # na VPS, como root: o usuário deploy só escreve nestas pastas e só reinicia este serviço
-useradd --create-home --shell /bin/bash deploy
+# (uid 1500: o 1000 pode já ser dono do Node em /usr/local ou de arquivos enviados com rsync -a)
+useradd --uid 1500 --create-home --shell /bin/bash deploy
 install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
 echo 'restrict <conteúdo de fablemap_deploy.pub>' > /home/deploy/.ssh/authorized_keys
 chown deploy:deploy /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys
