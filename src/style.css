@@ -82,6 +82,7 @@ h1 {
 label, .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.95rem; }
 .row { display: flex; gap: 6px; }
 .row input { flex: 1; min-width: 0; }
+.panel .row > :is(label, .select) { min-width: 0; } /* shrink instead of pushing the button beside them out of the panel */
 
 /* Every text-like field shares one look; containers only add width. */
 input[type='text'], input[type='number'], input[type='search'], input[type='color'], textarea {
