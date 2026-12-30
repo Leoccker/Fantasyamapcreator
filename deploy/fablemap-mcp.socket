@@ -1,0 +1,9 @@
+# /etc/systemd/system/fablemap-mcp.socket — a porta fica aberta no systemd: enquanto o serviço reinicia, as conexões esperam na fila.
+[Unit]
+Description=Porta do Fantasy Map Creator MCP
+
+[Socket]
+ListenStream=127.0.0.1:8787
+
+[Install]
+WantedBy=sockets.target

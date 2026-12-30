@@ -2,12 +2,12 @@
 [Unit]
 Description=Fantasy Map Creator MCP (HTTP hospedado)
 After=network.target
+Requires=fablemap-mcp.socket
 
 [Service]
 WorkingDirectory=/opt/fablemap
 ExecStart=/usr/bin/node dist-mcp/http.js
 Environment=NODE_ENV=production
-Environment=MAP_MCP_HTTP_PORT=8787
 Environment=MAP_MCP_PUBLIC_URL=https://fablemap.app
 Environment=NODE_OPTIONS=--max-old-space-size=4096
 # Limites (padrões no código): MAP_MCP_MAX_SESSIONS=30 MAP_MCP_PER_IP=3 MAP_MCP_IDLE_MIN=30

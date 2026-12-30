@@ -3,6 +3,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -336,7 +337,12 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
     return e.bridge.handleRequest(req, res, live[2])
   }
 
+  let pending = 0
   const server = http.createServer((req, res) => {
+    if (req.method === 'POST') {
+      pending++
+      res.once('close', () => pending--)
+    }
     handle(req, res).catch((err: unknown) => {
       console.error('[fantasy-map-creator-http] erro na requisição:', err)
       if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'Erro interno.' })
@@ -361,23 +367,34 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
     await Promise.all([...entries].map(dispose))
   }
 
-  return { server, sweep, closeAll, saveSessions, restoreSessions, entries }
+  /** Para de aceitar conexões e espera as chamadas em andamento (os GET são streams que só acabam com o processo). */
+  async function drain(maxMs: number): Promise<void> {
+    net.Server.prototype.close.call(server) // o close() do http derrubaria conexões que ainda não enviaram a chamada
+    const deadline = Date.now() + maxMs
+    // A primeira espera dá tempo de ler a chamada de uma conexão que acabou de entrar.
+    do await new Promise((r) => setTimeout(r, 50))
+    while (pending > 0 && Date.now() < deadline)
+  }
+
+  return { server, sweep, closeAll, drain, saveSessions, restoreSessions, entries }
 }
 
 async function main(): Promise<void> {
   const cfg = configFromEnv()
   const app = createHttpApp(cfg)
   setInterval(() => void app.sweep(), 30_000).unref()
-  const shutdown = () => {
+  const shutdown = async () => {
+    await app.drain(20_000)
     // Sem fechar as sessões uma a uma: um 404 nesse meio-tempo faria o cliente desistir da sessão salva.
     if (cfg.stateDir) app.saveSessions(cfg.stateDir)
     process.exit(0)
   }
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
   if (cfg.stateDir) await app.restoreSessions(cfg.stateDir)
-  app.server.listen(cfg.port, '127.0.0.1', () => {
-    console.error(`[fantasy-map-creator-http] ouvindo em 127.0.0.1:${cfg.port} (público: ${cfg.publicUrl})`)
+  // Com fablemap-mcp.socket, a porta é do systemd (descritor 3): num reinício, as conexões esperam na fila em vez de falhar.
+  app.server.listen(process.env.LISTEN_FDS ? { fd: 3 } : { port: cfg.port, host: '127.0.0.1' }, () => {
+    console.error(`[fantasy-map-creator-http] ouvindo em ${JSON.stringify(app.server.address())} (público: ${cfg.publicUrl})`)
   })
 }
 
