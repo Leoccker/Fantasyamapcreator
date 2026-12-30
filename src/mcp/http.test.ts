@@ -218,6 +218,45 @@ describe('hosted MCP over HTTP', () => {
     expect(refused).toMatchObject({ code: 'ECONNREFUSED' })
   }, 30_000)
 
+  it('drain waits for short reads but not for open streams, and gives up on a stuck one', async () => {
+    const { app, base } = await startApp()
+    await connect(base)
+    const [entry] = app.entries
+    let answer = () => {}
+    const handler = vi.spyOn(entry.bridge, 'handleRequest').mockImplementation(async (_req, res, route) => {
+      if (route === '/events') res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders()
+      else answer = () => res.end('mapa')
+    })
+    const events = await fetch(`${base}/mcp-live/${entry.key}/events?token=x`)
+    const world = fetch(`${base}/mcp-live/${entry.key}/world`).then((r) => r.text())
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2))
+
+    await app.drain(200) // consulta presa: desiste no limite
+    let done = false
+    const drained = app.drain(20_000).then(() => (done = true))
+    await new Promise((r) => setTimeout(r, 300))
+    expect(done).toBe(false)
+    answer()
+    expect(await world).toBe('mapa')
+    await drained // o stream continua aberto
+    await events.body?.cancel()
+  }, 10_000)
+
+  it('drain waits for a client ending its session', async () => {
+    const { app, base } = await startApp()
+    const { transport } = await connect(base)
+    const [entry] = app.entries
+    let ended = false
+    const handler = vi.spyOn(entry.transport, 'handleRequest').mockImplementation(async (_req, res) => {
+      setTimeout(() => { ended = true; res.end() }, 300)
+    })
+    const deleted = transport.terminateSession()
+    await vi.waitFor(() => expect(handler.mock.calls.some(([req]) => req.method === 'DELETE')).toBe(true))
+    await app.drain(20_000)
+    expect(ended).toBe(true)
+    await deleted
+  }, 10_000)
+
   it('does not bring back a session that went idle while the server was down', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmc-state-'))
     try {
