@@ -1,6 +1,7 @@
 node_modules
 dist
 dist-mcp
+.dev-accounts
 Prints/
 exports/
 .agents/

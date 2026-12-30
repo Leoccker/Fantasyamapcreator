@@ -54,6 +54,7 @@ body { margin: 0; background: #c9b58a; }
 }
 .shortcuts { padding-left: 28px; font-size: 0.9rem; }
 .top > .confirm { border-width: 0 0 2px; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.top > .confirm .row { flex-wrap: wrap; }
 .top > .confirm .row button { flex: none; }
 
 .sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-right: 2px solid var(--ink); }
@@ -85,7 +86,7 @@ label, .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.95
 .panel .row > :is(label, .select) { min-width: 0; } /* shrink instead of pushing the button beside them out of the panel */
 
 /* Every text-like field shares one look; containers only add width. */
-input[type='text'], input[type='number'], input[type='search'], input[type='color'], textarea {
+input[type='text'], input[type='email'], input[type='number'], input[type='search'], input[type='color'], textarea {
   font: inherit;
   padding: 4px 6px;
   border: 1px solid var(--ink);
@@ -104,7 +105,7 @@ button {
 /* Pressed buttons keep their own colours: a light hover under paper-coloured text made them unreadable. */
 button:hover:not(:disabled):not([aria-pressed='true']) { background: #fff6dc; }
 button:disabled { opacity: 0.5; cursor: default; }
-button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .map-canvas:focus-visible { outline: 3px solid var(--ink); outline-offset: -3px; }
 
 /* Select.tsx: the field and its popover list. */
@@ -259,3 +260,19 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .live-pop .row button { flex: 1 1 auto; font-size: 0.85rem; }
 .live-conflict { border: 1px solid var(--error); background: #f6e2c8; padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .live-conflict button { flex: none; font-size: 0.8rem; padding: 3px 8px; }
+
+/* Optional account: "Entrar" / "Meus mapas" menu in the top bar. */
+.account-pop > a:not(.google-button) { align-self: flex-start; color: inherit; font-size: 0.85rem; }
+.account-form { display: flex; flex-direction: column; gap: 8px; }
+.account-title { margin: 0; font-family: 'IM Fell English', Georgia, serif; font-weight: normal; font-size: 1.1rem; }
+.account-title small { font-family: Georgia, 'Times New Roman', serif; font-size: 0.8rem; opacity: 0.8; }
+.account-maps { list-style: none; margin: 0; padding: 4px; max-height: min(20rem, 45vh); overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.account-maps .submap-open[aria-current] { box-shadow: inset 0 0 0 1px var(--ink); }
+/* A região de status fica montada mesmo vazia: sem o vão que ela deixaria. */
+.account-pop > [role='status']:empty, .account-form > [role='status']:empty { margin-top: -8px; }
+.account-list-error { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.account-email { overflow-wrap: anywhere; }
+/* Google's own look for its button (light theme): colours, padding and type come from their branding rules. */
+.google-button { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 40px; padding: 0 12px; background: #fff; border: 1px solid #747775; border-radius: 4px; color: #1f1f1f; font: 500 14px/20px 'Google Sans', Roboto, Arial, sans-serif; text-decoration: none; }
+.google-button:hover { background: #f7f8f8; }
+.boot { grid-area: 1 / 1 / -1 / -1; align-self: center; justify-self: center; }

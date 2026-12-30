@@ -1,6 +1,8 @@
+import { AccountMenu } from './AccountMenu'
 import { AutosaveInfo, FileActions, type AutosaveProps, type FileActionsProps } from './FileActions'
 import { LiveSyncControl } from './LiveSyncControl'
 import { StatusMessage, type Status } from './StatusMessage'
+import type { AccountController } from './useAccount'
 import type { LiveSyncController } from './useLiveSync'
 
 export interface TopBarSubmapItem {
@@ -35,6 +37,7 @@ type Props = FileActionsProps &
     status: Status
     live: LiveSyncController
     onPushLive(): void
+    account?: AccountController
   }
 
 const SHORTCUTS = [
@@ -78,6 +81,7 @@ export function TopBar({
   status,
   live,
   onPushLive,
+  account,
 }: Props) {
   return (
     <header className="topbar">
@@ -202,6 +206,7 @@ export function TopBar({
         )}
       </div>
       <StatusMessage status={status} />
+      {account && <AccountMenu account={account} />}
       <LiveSyncControl live={live} onPushCurrent={onPushLive} />
       <AutosaveInfo autosave={autosave} onClearSaved={onClearSaved} />
       <details className="pop">

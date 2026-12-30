@@ -355,6 +355,15 @@ export function completePush(state: LiveSyncState, clientId: string, outcome: Pu
   return { kind: 'ok', conflict: resp.conflict, flushNext: Boolean(state.queuedPush && !state.paused) }
 }
 
+/**
+ * O usuário trocou a árvore em tela (`local`) por outra. Com raiz nova, o servidor descarta a antiga sozinho (null). Com a
+ * mesma raiz ele guarda mapa a mapa, então os que saíram têm de ser excluídos lá, ou voltariam no próximo `tree`.
+ */
+export function planTreeReplace(states: ReadonlyMap<string, LiveSyncState>, local: SubmapTree): string[] | null {
+  if ((states.get(local.rootId)?.mirror.rev ?? -1) < 0) return null
+  return [...states.keys()].filter((id) => !Object.hasOwn(local.nodes, id))
+}
+
 export type TreePlan =
   | { kind: 'upload' }
   /** `ask`: the local tree would be lost unasked, so hand edits need the user's consent first. */

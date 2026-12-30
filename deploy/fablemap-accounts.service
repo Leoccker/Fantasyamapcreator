@@ -1,0 +1,54 @@
+# /etc/systemd/system/fablemap-accounts.service — contas e "Meus mapas" (opcional), separado do MCP anônimo: outro usuário, outro disco.
+[Unit]
+Description=Contas do Fablemap
+After=network.target
+Requires=fablemap-accounts.socket
+# Um banco que não abre encerra o processo: tentar para sempre, sem o limite de 5 partidas em 10 s.
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/opt/fablemap
+ExecStart=/usr/bin/node dist-mcp/accounts.js
+Environment=NODE_ENV=production
+Environment=FABLEMAP_PUBLIC_URL=https://fablemap.app
+# Os três arquivos precisam existir (0600, root); vazio desliga aquele método de entrada.
+LoadCredential=google_client_id:/etc/fablemap/google_client_id
+LoadCredential=google_client_secret:/etc/fablemap/google_client_secret
+LoadCredential=resend_api_key:/etc/fablemap/resend_api_key
+# Banco e backups diários em /var/lib/private/fablemap-accounts.
+StateDirectory=fablemap-accounts
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+
+DynamicUser=yes
+# Sem NODE_OPTIONS: o Node já se ajusta ao MemoryMax, e cada envio é validado num processo filho com teto próprio.
+MemoryMax=1G
+# Um filho morto por falta de memória não derruba o serviço.
+OOMPolicy=continue
+# No reinício só o serviço recebe o SIGTERM: ele termina os envios em andamento e sai.
+KillMode=mixed
+# Um despejo de memória levaria mapas e e-mails para o disco.
+LimitCORE=0
+CPUQuota=100%
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+# Sem MemoryDenyWriteExecute: ele quebra o JIT do Node.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

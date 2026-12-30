@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generate } from '../core/generate'
 import { addLabel, addMarker } from '../core/items'
 import { changedWorldKeys, type LiveWorldEvent } from '../core/liveProtocol'
+import { createHistory } from '../core/history'
+import { createSubmapTree, insertChild, removeSubmapNode, type SubmapTree } from '../core/submapTree'
 import { parseWorldObject, serializeWorld, serializeWorldKeys, type World } from '../core/world'
+import { LiveBridge } from '../mcp/liveBridge'
+import { MapSession } from '../mcp/session'
 import {
   applyRemoteEvent,
   beginPush,
@@ -15,6 +19,7 @@ import {
   reopenDelay,
   resumeSync,
   sanitizeBridgeUrl,
+  type RemoteTreeChange,
 } from './useLiveSync'
 
 const world = generate({ seed: 'sync-test', width: 800, height: 500, continents: 2, waterPct: 55, cellCount: 1000, kingdoms: 1 })
@@ -129,8 +134,10 @@ describe('reopenDelay', () => {
 describe('sanitizeBridgeUrl', () => {
   const origin = 'https://fablemap.app'
   it('accepts only same-origin bridges in production', () => {
-    expect(sanitizeBridgeUrl('/mcp-live/abc/', true, origin)).toBe('/mcp-live/abc')
-    expect(sanitizeBridgeUrl('https://fablemap.app/mcp-live/abc', true, origin)).toBe('https://fablemap.app/mcp-live/abc')
+    expect(sanitizeBridgeUrl('/mcp-live/abcdefghijklmnop/', true, origin)).toBe('/mcp-live/abcdefghijklmnop')
+    expect(sanitizeBridgeUrl('https://fablemap.app/mcp-live/abcdefghijklmnop', true, origin)).toBe('https://fablemap.app/mcp-live/abcdefghijklmnop')
+    for (const path of ['/api', '/api/maps', '/mcp-live/abcdefghijklmnop/../../api', '/mcp-live/abcdefghijklmnop?x=/api', '/mcp-live/abcdefghijklmnop#x', '/mcp-live/..%2fapi%2fmaps12345'])
+      expect(sanitizeBridgeUrl(path, true, origin)).toBeNull()
     expect(sanitizeBridgeUrl('https://evil.example/mcp-live/abc', true, origin)).toBeNull()
     expect(sanitizeBridgeUrl('//evil.example/x', true, origin)).toBeNull()
     expect(sanitizeBridgeUrl('/\\evil.example/x', true, origin)).toBeNull()
@@ -139,5 +146,137 @@ describe('sanitizeBridgeUrl', () => {
   })
   it('keeps any URL in dev (local bridge on 127.0.0.1)', () => {
     expect(sanitizeBridgeUrl('http://127.0.0.1:4175/', false, origin)).toBe('http://127.0.0.1:4175')
+  })
+})
+
+// O hook contra o servidor MCP de verdade; React de mentira (um render só), porque o estado vivo está em refs.
+describe('trocar a árvore por outra de mesma raiz', () => {
+  let bridge: LiveBridge | null = null
+  let cleanups: (() => void)[] = []
+  afterEach(async () => {
+    for (const clean of cleanups.splice(0)) clean()
+    await bridge?.stop()
+    vi.doUnmock('react')
+    vi.resetModules()
+    vi.unstubAllGlobals()
+  })
+
+  /** EventSource mínimo sobre fetch, com queda e volta da conexão sob controle do teste. */
+  class Stream {
+    static last: Stream
+    readyState = 1
+    onopen = () => {}
+    onerror = () => {}
+    private listeners = new Map<string, (ev: { data: string }) => void>()
+    private abort = new AbortController()
+    constructor(private url: string) {
+      Stream.last = this
+      void this.open()
+    }
+    addEventListener(type: string, fn: (ev: { data: string }) => void) {
+      this.listeners.set(type, fn)
+    }
+    async open() {
+      this.abort = new AbortController()
+      try {
+        const res = await fetch(this.url, { signal: this.abort.signal })
+        this.onopen()
+        let text = ''
+        for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
+          const blocks = (text + chunk).split('\n\n')
+          text = blocks.pop()!
+          for (const block of blocks) {
+            const [, type, data] = /^event: (\w+)\ndata: (.*)$/s.exec(block) ?? []
+            if (type) this.listeners.get(type)?.({ data })
+          }
+        }
+      } catch {
+        // conexão encerrada pelo teste
+      }
+    }
+    drop() {
+      this.abort.abort()
+      this.onerror()
+    }
+    close() {
+      this.abort.abort()
+    }
+  }
+
+  async function connect(tree: SubmapTree) {
+    const session = new MapSession()
+    bridge = new LiveBridge(session, 'http://localhost:5173')
+    const { url, token } = await bridge.start({ port: 0 })
+    const stored = JSON.stringify({ url, token, autoConnect: true, autoFollow: false })
+    const target = { addEventListener: () => {}, removeEventListener: () => {} }
+    vi.stubGlobal('window', { ...target, location: { search: '', pathname: '/', hash: '', origin: 'http://localhost:5173' } })
+    vi.stubGlobal('document', target)
+    vi.stubGlobal('sessionStorage', { getItem: () => stored, setItem: () => {} })
+    vi.stubGlobal('EventSource', Object.assign(Stream, { CLOSED: 2 }))
+    vi.resetModules()
+    vi.doMock('react', () => ({
+      useRef: (current: unknown) => ({ current }),
+      useState: (init: unknown) => [typeof init === 'function' ? (init as () => unknown)() : init, () => {}],
+      useCallback: (fn: unknown) => fn,
+      useEffect: (run: () => void | (() => void)) => void cleanups.push(run() ?? (() => {})),
+    }))
+    const { useLiveSync } = await import('./useLiveSync')
+    const conflicts: string[] = []
+    const tab = { tree }
+    const live = useLiveSync({
+      getLocalTree: () => tab.tree,
+      confirmReplace: async () => true,
+      onRemoteWorld: () => {},
+      onRemoteTree(change: RemoteTreeChange) {
+        if (change.adopt) tab.tree = change.adopt
+        for (const id of change.remove) tab.tree = removeSubmapNode(tab.tree, id)
+        for (const { info, world } of change.add) tab.tree = insertChild(tab.tree, info.parentId!, { id: info.id, world })
+      },
+      onConflict: (msg) => void conflicts.push(msg),
+    })
+    const serverMaps = () => Object.keys(session.tree?.nodes ?? {}).sort()
+    await vi.waitFor(() => expect(serverMaps()).toEqual(Object.keys(tree.nodes).sort()))
+    return { live, session, tab, conflicts, serverMaps }
+  }
+
+  const root = createSubmapTree(world, true, createHistory<World>(), 'map-root')
+  const child = (tree: SubmapTree, id: string) => insertChild(tree, 'map-root', { id, world })
+  const mine = child(child(root, 'map-a'), 'map-b')
+  const saved = child(child(root, 'map-a'), 'map-c')
+  /** Um submapa novo da IA faz o servidor mandar a árvore inteira dele. */
+  const aiAdds = async (session: MapSession, tab: { tree: SubmapTree }) => {
+    session.openMap('map-root')
+    const id = session.addSubmap(world, undefined)
+    await vi.waitFor(() => expect(tab.tree.nodes[id]).toBeDefined())
+    return id
+  }
+
+  it('os submapas que saíram não voltam do servidor, e os que voltam à tela voltam a valer', async () => {
+    const { live, session, tab, conflicts, serverMaps } = await connect(mine)
+    tab.tree = saved
+    live.pushTree('browser_replace')
+    await vi.waitFor(() => expect(serverMaps()).toEqual(['map-a', 'map-c', 'map-root']))
+    const added = await aiAdds(session, tab)
+    expect(Object.keys(tab.tree.nodes).sort()).toEqual(['map-a', 'map-c', 'map-root', added].sort())
+
+    tab.tree = mine
+    live.pushTree('browser_replace')
+    await vi.waitFor(() => expect(serverMaps()).toEqual(['map-a', 'map-b', 'map-root']))
+    const again = await aiAdds(session, tab)
+    expect(serverMaps()).toEqual(['map-a', 'map-b', 'map-root', again].sort())
+    expect(Object.keys(tab.tree.nodes).sort()).toEqual(serverMaps())
+    expect(conflicts).toEqual([])
+  })
+
+  it('trocada sem conexão, a reconexão também não traz os antigos', async () => {
+    const { live, session, tab, serverMaps } = await connect(mine)
+    Stream.last.drop()
+    tab.tree = saved
+    live.pushTree('browser_replace')
+    expect(serverMaps()).toEqual(['map-a', 'map-b', 'map-root'])
+    void Stream.last.open()
+    await vi.waitFor(() => expect(serverMaps()).toEqual(['map-a', 'map-c', 'map-root']))
+    await aiAdds(session, tab)
+    expect(tab.tree.nodes['map-b']).toBeUndefined()
   })
 })

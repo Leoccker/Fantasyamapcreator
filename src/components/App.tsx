@@ -1,4 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import type { AccountBoot } from '../core/accountSync'
+import type { KV } from '../core/autosave'
 import { Biome } from '../core/biomes'
 import type { Brush } from '../core/brush'
 import { CITY_SIZE_NAMES, findCity, removeCity, upsertCity, type CityRecord } from '../core/city'
@@ -38,6 +40,7 @@ import { LIMITS, parseWorld, parseWorldObject, ROUTE_KIND_NAMES, serializeWorld,
 import { DEFAULT_LAYERS, type Layers } from '../render/draw'
 import { renderPng, type SubmapInset } from '../render/renderer'
 import type { View } from '../render/view'
+import { AccountConfirm, AccountNotice, accountProblem, accountStatus } from './AccountMenu'
 import { BiomeLegend } from './BiomeLegend'
 import { CityView } from './CityView'
 import { ConfirmDiscard, ReplacedMap } from './ConfirmDiscard'
@@ -59,7 +62,8 @@ import { DockPanel, MapDock } from './MapDock'
 import { isTyping } from './dom'
 import { fileToIconSrc, iconName } from './iconUpload'
 import { svgToLandMask } from './svgRaster'
-import { bootFromAutosave, browserStorage, useAutosave } from './useAutosave'
+import { replacesSameRoot, useAccount } from './useAccount'
+import { bootFromAutosave, browserStorage, useAutosave, type Boot } from './useAutosave'
 import { useLiveSync, type LiveSyncController, type RemoteTreeChange } from './useLiveSync'
 import { useLiveView } from './useLiveView'
 import type { Tool } from './tools'
@@ -149,9 +153,18 @@ function focusMapCanvas() {
   requestAnimationFrame(() => document.querySelector<HTMLElement>('.map-canvas')?.focus({ preventScroll: true }))
 }
 
-export function App() {
+/** O mapa que o boot da conta abriu; o autosave só diz se é seguro gravar por cima do que já está guardado. */
+function bootFromAccount(storage: KV | null, tree: SubmapTree): Boot {
+  const { world, edited, label } = getActiveNode(tree)
+  const saved = bootFromAutosave(storage, () => [world, { text: '', error: false }])
+  const status = saved.status.error ? saved.status : { text: `Mapa aberto: ${label}`, error: false }
+  return { world, edited, status, canSave: saved.canSave }
+}
+
+/** `boot`: o que a conta abriu antes de o editor montar; null = sem conta ou sem item, como sempre foi. */
+export function App({ boot = null }: { boot?: AccountBoot | null }) {
   const [storage] = useState(browserStorage)
-  const [initial] = useState(() => bootFromAutosave(storage, () => timedGenerate(DEFAULTS)))
+  const [initial] = useState(() => (boot?.opened ? bootFromAccount(storage, boot.opened.tree) : bootFromAutosave(storage, () => timedGenerate(DEFAULTS))))
   const [world, setWorldState] = useState<World>(initial.world)
   // The latest World, also between a setWorld and the next render: async work (icon upload) must build on it.
   const worldRef = useRef(world)
@@ -205,13 +218,13 @@ export function App() {
   const rerollSalt = useRef(0) // each "Sortear nomes" click gives fresh names
   // Snapshots are World references (edits never mutate a World), so history costs no copies.
   // Every history change goes with a setWorld (or replaceHistory), which re-renders the undo/redo buttons.
-  const [history, setHistory] = useState<History<World>>(() => createHistory<World>())
+  const [history, setHistory] = useState<History<World>>(() => (boot?.opened ? getActiveNode(boot.opened.tree).history : createHistory<World>()))
   const historyRef = useRef<History<World>>(history)
   const replaceHistory = (h: History<World>) => {
     historyRef.current = h
     setHistory(h)
   }
-  const [submapTree, setSubmapTreeState] = useState<SubmapTree>(() => createSubmapTree(initial.world, initial.edited, history))
+  const [submapTree, setSubmapTreeState] = useState<SubmapTree>(() => boot?.opened?.tree ?? createSubmapTree(initial.world, initial.edited, history))
   const submapTreeRef = useRef<SubmapTree>(submapTree)
   const setSubmapTree = (next: SubmapTree) => {
     submapTreeRef.current = next
@@ -222,8 +235,12 @@ export function App() {
     edited: edited.current,
     history: historyRef.current,
   })
+  /** A árvore em tela, com o mapa aberto persistido no nó ativo. */
+  const currentTree = () => syncActiveNode(submapTreeRef.current, activeSnap())
   // A local action (generate/import/delete) waiting for the user to confirm discarding hand edits.
   const [pendingDiscard, setPendingDiscard] = useState<{ onConfirm(): void } | null>(null)
+  /** "Apagar dados salvos" esperando resposta: o elemento que volta a ter o foco. */
+  const [clearAsking, setClearAsking] = useState<HTMLElement | null>(null)
   // The server's question (replace this tab's map?) stays apart: only an explicit answer or a new map settles it.
   const remoteAnswer = useRef<((accept: boolean) => void) | null>(null)
   const [remoteAsking, setRemoteAsking] = useState(false)
@@ -233,7 +250,17 @@ export function App() {
   const remoteViewRef = useRef<(ev: LiveViewEvent) => void>(() => {})
 
   const say = (text: string, error = false) => setStatus({ text, error })
-  const autosave = useAutosave(storage, world, edited, initial.canSave)
+  const autosave = useAutosave(storage, world, edited, initial.canSave, submapTree.activeId)
+  const account = useAccount({
+    boot,
+    bootGenerated: !boot?.opened && !initial.edited,
+    getTree: currentTree,
+    openTree: replaceTree,
+    unlessEdited,
+    say,
+  })
+  // Depois de useAccount, que cria o sincronizador e diz a ele a que item pertence o mapa inicial.
+  useEffect(() => account.changed(currentTree()), [world, submapTree])
 
   /** Activates a target node from `nextTree`, keeping history, edited flag, brush scale, selection, measure, submap, pendingView and form in sync. */
   function activateTree(nextTree: SubmapTree, opts?: { nextView?: View }) {
@@ -290,6 +317,7 @@ export function App() {
         const merged = reuseUnchangedWorldData(node.world, parsed)
         node.history.push(node.world)
         const next = setNodeWorld(syncActiveNode(tree, activeSnap()), node.id, merged)
+        if (node.id === tree.rootId && merged.points !== node.world.points) account.adopted(next)
         liveSyncRef.current?.markApplied(node.id, ev.rev, merged)
         if (follow && ev.source === 'mcp') {
           activateTree({ ...next, activeId: node.id })
@@ -310,6 +338,7 @@ export function App() {
       dropSubmapArea(prev, merged)
       historyRef.current.push(prev)
       setWorld(merged)
+      if (tree.activeId === tree.rootId && merged.points !== prev.points) account.adopted(currentTree())
       if (ev.replaced || merged.points !== prev.points || merged.seed !== prev.seed) {
         setForm(toForm(merged))
         setSelection(null)
@@ -338,6 +367,7 @@ export function App() {
       }
     }
     if (change.show && tree.nodes[change.show]) tree = { ...tree, activeId: change.show }
+    if (change.adopt && replacesSameRoot(currentTree(), tree)) account.adopted(tree)
     if (change.adopt || tree.activeId !== shown) activateTree(tree)
     else setSubmapTree(tree)
     const kept = (change.kept ?? []).map((id) => `“${tree.nodes[id]?.label}”`)
@@ -368,7 +398,7 @@ export function App() {
   }
 
   const liveSync = useLiveSync({
-    getLocalTree: () => syncActiveNode(submapTreeRef.current, activeSnap()),
+    getLocalTree: currentTree,
     confirmReplace,
     onRemoteWorld: applyRemoteWorld,
     onRemoteTree: applyRemoteTree,
@@ -389,22 +419,25 @@ export function App() {
   })
   remoteViewRef.current = handleRemoteView
 
-  /** Replaces the map with a new one (generate/import): history and submap tree belong to the old map. */
-  function show(w: World) {
+  /** Another whole tree on screen, by the user's choice: the live session gets it too. */
+  function replaceTree(tree: SubmapTree) {
     setPendingDiscard(null)
     setReplaced(null)
-    activateTree(createSubmapTree(w, false, createHistory<World>()))
+    activateTree(tree)
     answerRemote(false)
     liveSync.pushTree('browser_replace')
   }
 
+  /** Replaces the map with a new one: history and submap tree belong to the old map. A generated one only joins the account's list once changed. */
+  function show(w: World, how: 'generated' | 'imported') {
+    const tree = createSubmapTree(w, false, createHistory<World>())
+    if (how === 'generated') account.generated(tree)
+    replaceTree(tree)
+  }
+
   function restoreReplaced() {
     if (!replaced) return
-    setReplaced(null)
-    setPendingDiscard(null)
-    activateTree(replaced.tree)
-    answerRemote(false)
-    liveSync.pushTree('browser_replace')
+    replaceTree(replaced.tree)
     say('Mapa anterior restaurado.')
     focusMapCanvas()
   }
@@ -524,11 +557,13 @@ export function App() {
 
   /**
    * Runs `action` now, or first asks (in a strip under the top bar) when it would throw away hand edits, including imported ones
-   * or edits in any node of the submap tree. Display settings don't count: a new map keeps them.
+   * or edits in any node of the submap tree. Display settings don't count: a new map keeps them. Nothing is lost when
+   * the account holds exactly this map, so then it doesn't ask.
    */
-  function unlessEdited(action: () => void) {
+  function unlessEdited(action: () => void, atRisk = false) {
     setPendingDiscard(null)
-    if (hasEditedInTree(submapTreeRef.current, { world: worldRef.current, edited: edited.current })) {
+    const handEdits = hasEditedInTree(submapTreeRef.current, { world: worldRef.current, edited: edited.current })
+    if (atRisk || (handEdits && !account.isSaved(currentTree()))) {
       setPendingDiscard({ onConfirm: action })
     } else action()
   }
@@ -657,9 +692,23 @@ export function App() {
   function regenerate(f: GenForm) {
     unlessEdited(() => {
       const [w, s] = timedGenerate(fromForm(f))
-      show({ ...w, settings: world.settings, icons: world.icons }) // a new map keeps your settings and uploaded icons
+      show({ ...w, settings: world.settings, icons: world.icons }, 'generated') // a new map keeps your settings and uploaded icons
       setStatus(s)
     })
+  }
+
+  function dismissClear() {
+    clearAsking?.focus()
+    setClearAsking(null)
+  }
+
+  /** "Apagar dados salvos": o autosave e as cópias locais da conta; os mapas da conta ficam nela. */
+  async function clearSaved(force = false) {
+    const from = clearAsking ?? (document.activeElement as HTMLElement | null) ?? document.body
+    if (clearAsking) dismissClear()
+    if (!(await account.controller.clearLocal(force))) return setClearAsking(from)
+    autosave.clear()
+    say(storage ? 'Dados salvos neste navegador apagados. O mapa volta a ser salvo na próxima edição.' : 'Este navegador não permite salvar dados locais.')
   }
 
   async function exportPng() {
@@ -720,7 +769,7 @@ export function App() {
       const [w, s] = timed(`${file.name} importado`, () => generateFromMask(input, mask)) // throws before touching the current map
       unlessEdited(() => {
         const { settings, icons } = worldRef.current // the map may have changed while the file was read
-        show({ ...w, settings, icons })
+        show({ ...w, settings, icons }, 'imported')
         setStatus(s)
       })
     } catch (err) {
@@ -732,7 +781,7 @@ export function App() {
     try {
       const w = parseWorld(await file.text()) // throws before touching the current map
       unlessEdited(() => {
-        show(w)
+        show(w, 'imported')
         say(`Importado: ${file.name}`)
       })
     } catch (err) {
@@ -822,6 +871,16 @@ export function App() {
 
   const activeCity = activeCityMarkerId !== null ? findCity(world, activeCityMarkerId) : undefined
 
+  // The city view has no top bar, so there the account's problems go to its status line.
+  const accountState = account.controller.state
+  const inCity = !!activeCity
+  useEffect(() => {
+    if (!inCity) return
+    const problem = accountProblem(account.controller)
+    if (problem) say(problem, true)
+    else if (accountState === 'offline') say(accountStatus(account.controller)!)
+  }, [inCity, accountState])
+
   if (activeCity) {
     return (
       <CityView
@@ -861,11 +920,8 @@ export function App() {
           }}
           onExportGazetteer={exportGazetteer}
           onImport={importMap}
-          autosave={{ available: !!storage, failing: autosave.failing, backup: autosave.backup }}
-          onClearSaved={() => {
-            autosave.clear()
-            say(storage ? 'Dados salvos neste navegador apagados. O mapa volta a ser salvo na próxima edição.' : 'Este navegador não permite salvar dados locais.')
-          }}
+          autosave={{ available: !!storage, failing: autosave.failing, backup: autosave.backup, account: !!account.controller.info?.user }}
+          onClearSaved={() => void clearSaved()}
           canUndo={history.canUndo()}
           canRedo={history.canRedo()}
           onUndo={undo}
@@ -886,7 +942,14 @@ export function App() {
             liveSync.pushTree('browser_sync')
             say('Mapa atual enviado ao servidor MCP.')
           }}
+          account={account.controller}
         />
+        {clearAsking && (
+          <AccountConfirm action="Apagar mesmo assim" onConfirm={() => void clearSaved(true)} onCancel={dismissClear}>
+            Há mudanças que ainda não chegaram à conta e podem se perder. Apagar os dados salvos neste navegador mesmo assim?
+          </AccountConfirm>
+        )}
+        <AccountNotice account={account.controller} onDone={focusMapCanvas} />
         {pendingDiscard ? (
           <ConfirmDiscard
             key="local"

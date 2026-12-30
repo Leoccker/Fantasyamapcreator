@@ -40,10 +40,10 @@ export function bootFromAutosave(storage: KV | null, fresh: () => [World, Status
 }
 
 /**
- * Saves `world` about 1 s after each change, and right away when the page is hidden or closed.
+ * Saves `world` (the tree node `mapId`) about 1 s after each change, and right away when the page is hidden or closed.
  * `failing` stays true while saves fail, so the panel can keep showing it (a status line would be overwritten).
  */
-export function useAutosave(storage: KV | null, world: World, edited: RefObject<boolean>, canSave: boolean) {
+export function useAutosave(storage: KV | null, world: World, edited: RefObject<boolean>, canSave: boolean, mapId: string) {
   const [failing, setFailing] = useState<SaveResult | null>(null)
   const [saver] = useState(() => {
     const s = createAutosaver(storage, (r) => setFailing(r.ok ? null : r), Date.now)
@@ -53,8 +53,8 @@ export function useAutosave(storage: KV | null, world: World, edited: RefObject<
   const [backup, setBackup] = useState(() => !!storage && hasBackup(storage))
 
   useEffect(() => {
-    saver.request(world, edited.current)
-  }, [saver, world, edited])
+    saver.request(world, edited.current, mapId)
+  }, [saver, world, edited, mapId])
 
   useEffect(() => {
     const flushIfHidden = () => document.visibilityState === 'hidden' && saver.flush()

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Privacidade — Fablemap</title>
+    <style>
+      :root { --paper: #f1e4c3; --ink: #3b2a1a; --link: #6b2d12; }
+      @media (prefers-color-scheme: dark) {
+        :root { --paper: #1f1812; --ink: #eadcbc; --link: #f0b67f; }
+      }
+      body { margin: 0; background: var(--paper); color: var(--ink); font: 1.0625rem/1.6 Georgia, 'Times New Roman', serif; }
+      main { max-width: 42rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+      h1 { font-size: 1.9rem; line-height: 1.2; margin: 1rem 0; }
+      h2 { font-size: 1.25rem; margin: 2rem 0 0.5rem; }
+      ul { padding-left: 1.25rem; }
+      li { margin: 0.35rem 0; }
+      a { color: var(--link); overflow-wrap: anywhere; }
+      a:focus-visible { outline: 2px solid; outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a href="/">Abrir o editor</a>
+      <h1>Privacidade no Fablemap</h1>
+      <p>
+        A conta é opcional. Sem ela, seus mapas ficam só no seu navegador. Com ela, guardamos o mínimo para você
+        reencontrar os mapas em outro aparelho. Não há anúncios, não usamos ferramentas de rastreamento e não vendemos
+        dados.
+      </p>
+
+      <h2>Sem conta</h2>
+      <p>
+        O mapa em que você está mexendo e as preferências do editor ficam guardados no seu navegador. Para apagar,
+        limpe os dados deste site no navegador.
+      </p>
+
+      <h2>Com conta, o que guardamos no servidor</h2>
+      <ul>
+        <li><strong>Seu e-mail</strong>, para reconhecer a conta e enviar o link de acesso.</li>
+        <li><strong>O identificador da sua conta Google</strong>, só se você entrar com o Google.</li>
+        <li><strong>Seus mapas e submapas</strong>, com tudo o que você escreveu neles, inclusive as notas.</li>
+        <li>
+          <strong>Um código embaralhado (hash) de cada sessão e de cada link de acesso</strong>, para manter você
+          conectado e impedir que um link seja usado duas vezes.
+        </li>
+      </ul>
+      <p>
+        Usamos esses dados só para a conta e a lista “Meus mapas” funcionarem. O navegador também guarda uma cópia dos
+        seus mapas, para nada se perder sem internet. Seu endereço IP é usado na memória do servidor para limitar
+        abusos.
+      </p>
+
+      <h2>Google e Resend</h2>
+      <ul>
+        <li>
+          <strong>Google:</strong> se você entrar por ele, pedimos apenas o seu e-mail e o identificador da conta. Não
+          pedimos acesso a contatos, arquivos ou mensagens. O Google fica sabendo que você entrou no Fablemap.
+        </li>
+        <li>
+          <strong>Resend:</strong> é o serviço que envia o link de acesso. Ele recebe o seu e-mail e guarda a mensagem
+          enviada por 30 dias, nos Estados Unidos. O link vale por 15 minutos e só funciona uma vez. O e-mail de quem pede um link
+          fica anotado no servidor por até 24 horas, para limitar abusos, mesmo que a pessoa não entre, e some das cópias de
+          segurança em até 7 dias.
+        </li>
+      </ul>
+      <p>Não passamos seus mapas a nenhum dos dois, e não entregamos seus dados a mais ninguém para uso próprio.</p>
+
+      <h2>Cookies</h2>
+      <p>
+        Só existem se você usar a conta: um cookie de sessão, que mantém você conectado, e um temporário, de poucos
+        minutos, enquanto você entra com o Google. Nenhum serve para publicidade.
+      </p>
+
+      <h2>Cópias de segurança e exclusão</h2>
+      <p>
+        O servidor faz uma cópia por dia e guarda as dos últimos 7 dias. Você pode excluir um mapa na lista “Meus
+        mapas”, ou a conta inteira em “Excluir conta”, no mesmo menu. A exclusão da conta apaga na hora o e-mail, o
+        identificador do Google, os mapas e as sessões; o que estiver nas cópias de segurança some em até 7 dias. O
+        mapa aberto pode continuar guardado no seu navegador.
+      </p>
+
+      <h2>Conexão com uma IA (MCP)</h2>
+      <p>
+        O endereço público do Fablemap para assistentes de IA não pede conta. O mapa dessa conexão fica só na memória do
+        servidor e é descartado depois de 30 minutos sem uso. Se você conectar o editor a uma IA, ela e quem tiver o
+        link da conexão podem ver e alterar o mapa aberto. O serviço de IA que você escolher segue as regras dele.
+      </p>
+
+      <h2>Contato</h2>
+      <p>Para dúvidas, ou para pedir acesso, correção ou exclusão dos seus dados: privacidade@fablemap.app.</p>
+      <p><small>Atualizado em 29 de dezembro de 2026.</small></p>
+    </main>
+  </body>
+</html>

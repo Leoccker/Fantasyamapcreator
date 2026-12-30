@@ -18,6 +18,7 @@ import {
   createLiveSyncState,
   markApplied as markAppliedState,
   pauseSync,
+  planTreeReplace,
   planTreeSync,
   queuePush,
   resumeSync as resumeSyncState,
@@ -55,7 +56,8 @@ interface DiscoveryPayload {
 }
 
 /**
- * Em produção só aceita bridge do mesmo domínio: um `?mcp=` de terceiros receberia o mapa inteiro do usuário.
+ * Em produção só aceita o live-preview do mesmo domínio: um `?mcp=` de terceiros receberia o mapa inteiro do usuário,
+ * e um `?mcp=/api/...` faria chamadas à conta de quem está logado.
  * Retorna a URL limpa (sem barra final) ou null se recusada.
  */
 export function sanitizeBridgeUrl(raw: string, prod: boolean, origin: string): string | null {
@@ -63,7 +65,8 @@ export function sanitizeBridgeUrl(raw: string, prod: boolean, origin: string): s
   if (!url) return null
   if (!prod) return url
   try {
-    return new URL(url, origin).origin === origin ? url : null
+    const u = new URL(url, origin)
+    return u.origin === origin && /^\/mcp-live\/[A-Za-z0-9_-]{16,64}$/.test(u.pathname) && !u.search && !u.hash ? url : null
   } catch {
     return null
   }
@@ -313,6 +316,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
     if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
     return fetch(`${cleanUrl}${endpoint}`, {
       ...init,
+      credentials: 'omit',
       headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
     })
   }, [])
@@ -423,9 +427,9 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
   )
 
   const queueTree = useCallback(
-    (reason: string) => {
+    (reason: string, sameTree = reason === 'browser_sync') => {
       // Um mapa novo (ou o que o usuário preferiu manter) substitui o do servidor: nenhum nó está confirmado.
-      if (reason !== 'browser_sync') mapsRef.current.clear()
+      if (!sameTree) mapsRef.current.clear()
       for (const node of Object.values(callbacksRef.current.getLocalTree().nodes)) {
         queuePush(stateFor(node.id), node.world, reason, true)
       }
@@ -548,7 +552,7 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       for (const info of plan.pull) {
         const found = await pull(info.id, info.rev)
         if (gen !== genRef.current) return
-        if (!found || callbacksRef.current.getLocalTree().nodes[info.id]) continue
+        if (!found || deletedRef.current.has(info.id) || callbacksRef.current.getLocalTree().nodes[info.id]) continue
         const world = takeMirror(info.id)
         if (world) add.push({ info, world })
       }
@@ -610,17 +614,6 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
     [flushPush, stateFor],
   )
 
-  const pushTree = useCallback(
-    (reason: string) => {
-      const { active: isActive, state: curState } = connRef.current
-      if (!isActive || curState !== 'connected') return
-      // Pedido do usuário: a árvore local passa a valer, mesmo que uma adoção do servidor estivesse pendente.
-      syncedRef.current = true
-      queueTree(reason)
-    },
-    [queueTree],
-  )
-
   const deleteMaps = useCallback(
     (ids: string[]) => {
       for (const id of ids) {
@@ -632,6 +625,23 @@ export function useLiveSync(options: UseLiveSyncOptions): LiveSyncController {
       if (isActive && curState === 'connected') void deleteOnServer(ids)
     },
     [deleteOnServer],
+  )
+
+  const pushTree = useCallback(
+    (reason: string) => {
+      const local = callbacksRef.current.getLocalTree()
+      // Um submapa excluído antes volta a valer se a árvore aberta agora o tem.
+      for (const id of Object.keys(local.nodes)) deletedRef.current.delete(id)
+      // Também desconectado: a reconexão mescla pelo que está marcado aqui.
+      const gone = reason === 'browser_replace' ? planTreeReplace(mapsRef.current, local) : null
+      if (gone) deleteMaps(gone)
+      const { active: isActive, state: curState } = connRef.current
+      if (!isActive || curState !== 'connected') return
+      // Pedido do usuário: a árvore local passa a valer, mesmo que uma adoção do servidor estivesse pendente.
+      syncedRef.current = true
+      queueTree(reason, gone ? true : undefined)
+    },
+    [deleteMaps, queueTree],
   )
 
   const pushView = useCallback(

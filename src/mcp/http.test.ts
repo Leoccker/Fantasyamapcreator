@@ -7,7 +7,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { configFromEnv, createHttpApp, createQueue, ipKey, type HttpConfig } from './http'
+import { configFromEnv, createHttpApp, type HttpConfig } from './http'
+import { createQueue, ipKey } from './net'
 import { parseTextContent } from './testHarness'
 
 const apps: ReturnType<typeof createHttpApp>[] = []
