@@ -42,7 +42,7 @@ const gz = (doc: unknown) => zlib.gzipSync(JSON.stringify(doc))
 type Claims = Record<string, unknown>
 
 /** Serviço numa porta livre, com relógio, e-mail e Google falsos. */
-async function start(overrides: Partial<AccountsConfig> = {}, pack?: typeof packMap) {
+async function start(overrides: Partial<AccountsConfig> = {}, pack?: typeof packMap, backup?: (db: { backup: () => Promise<void> }) => Promise<void>) {
   const clock = { t: Date.UTC(2026, 0, 10, 12) }
   const mails: { email: string; link: string }[] = []
   const google = { claims: {} as Claims, requests: [] as URLSearchParams[], status: 200 }
@@ -60,7 +60,7 @@ async function start(overrides: Partial<AccountsConfig> = {}, pack?: typeof pack
     const id_token = `h.${Buffer.from(JSON.stringify(google.claims)).toString('base64url')}.s`
     return new Response(JSON.stringify({ id_token }), { status: google.status })
   }) as typeof fetch
-  const app = createAccountsApp(cfg, { now: () => clock.t, fetch: fakeFetch, pack })
+  const app = createAccountsApp(cfg, { now: () => clock.t, fetch: fakeFetch, pack, backup })
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
   cleanup.push(async () => {
     app.server.closeAllConnections()
@@ -688,6 +688,27 @@ describe('banco', () => {
     const db = openDb(s.dir, () => s.clock.t)
     expect(db.listMaps(b.id)).toHaveLength(1)
     db.close()
+  })
+
+  it('ao desligar, espera o backup diário em andamento antes de fechar o banco', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    let backing = false
+    const s = await start({}, undefined, async (db) => {
+      backing = true
+      await gate
+      await db.backup()
+    })
+    await browser(s).login('ana@exemplo.test')
+    void s.app.sweep() // dispara a limpeza e o backup do dia
+    await vi.waitFor(() => expect(backing).toBe(true))
+    let drained = false
+    const draining = s.app.drain(20_000).then(() => (drained = true))
+    await new Promise((r) => setTimeout(r, 200))
+    expect(drained).toBe(false) // não fecha o banco enquanto o backup corre
+    release()
+    await draining
+    expect(fs.readdirSync(path.join(s.dir, 'backups')).some((n) => /^\d{4}-\d\d-\d\d\.db$/.test(n))).toBe(true)
   })
 })
 

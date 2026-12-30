@@ -134,6 +134,7 @@ interface AppDeps {
   now?: () => number
   fetch?: typeof fetch
   pack?: typeof packMap
+  backup?: (db: AccountsDb) => Promise<void> // injetável só para o teste segurar o backup e provar que o drain espera
 }
 
 /** Vagas para transferências; `take` devolve a função que libera a vaga. */
@@ -150,7 +151,7 @@ function createSlots() {
   }
 }
 
-export function createAccountsApp(cfg: AccountsConfig, { now = Date.now, fetch: fetchFn = fetch, pack = packMap }: AppDeps = {}) {
+export function createAccountsApp(cfg: AccountsConfig, { now = Date.now, fetch: fetchFn = fetch, pack = packMap, backup = (d) => d.backup() }: AppDeps = {}) {
   const cookies = createCookies(cfg.publicUrl)
 
   let db: AccountsDb | null = null
@@ -227,8 +228,9 @@ export function createAccountsApp(cfg: AccountsConfig, { now = Date.now, fetch: 
     if (Number(req.headers['content-length']) > MAX_GZIP) throw new Refusal('too_large', 'Mapa grande demais para a conta.')
     const release = uploads.take(user.id)
     try {
-      const body = await readBody(req, MAX_GZIP).catch(() => {
-        throw new Refusal('too_large', 'Envio interrompido ou grande demais.')
+      const body = await readBody(req, MAX_GZIP).catch((err: unknown) => {
+        if ((err as NodeJS.ErrnoException).code === 'BODY_TOO_LARGE') throw new Refusal('too_large', 'Mapa grande demais para a conta.')
+        throw new Refusal('error', 'Envio interrompido; tente de novo.', 500) // transitório: o cliente reenvia
       })
       const rev = await enqueue(async () => store.putMap(token, user.id, id, Number(base), await pack(body)))
       sendJson(res, 200, { rev })
@@ -340,18 +342,24 @@ export function createAccountsApp(cfg: AccountsConfig, { now = Date.now, fetch: 
   server.maxConnections = 512
 
   let nextUpkeep = 0
+  let upkeep: Promise<void> | null = null // limpeza/backup em andamento; o drain espera antes de fechar o banco
   /** Esquece contadores sem uso e, uma vez por hora, limpa o que venceu e confere o backup do dia. */
   async function sweep(): Promise<void> {
     for (const [ip, l] of ipLimits) if (Object.values(l).every((window) => window.idle())) ipLimits.delete(ip)
     for (const [user, window] of saves) if (window.idle()) saves.delete(user)
     if (!db || now() < nextUpkeep) return
     nextUpkeep = now() + 60 * 60_000
-    try {
-      db.purge()
-      await db.backup()
-    } catch (err) {
-      log('limpeza e backup', err)
-    }
+    const job = (async () => {
+      try {
+        db!.purge()
+        await backup(db!)
+      } catch (err) {
+        log('limpeza e backup', err)
+      }
+    })()
+    upkeep = job
+    await job
+    if (upkeep === job) upkeep = null
   }
 
   /** Para de aceitar conexões, espera as requisições em andamento e fecha o banco. */
@@ -360,7 +368,7 @@ export function createAccountsApp(cfg: AccountsConfig, { now = Date.now, fetch: 
     const deadline = Date.now() + maxMs
     // A primeira espera dá tempo de ler a chamada de uma conexão que acabou de entrar.
     do await new Promise((r) => setTimeout(r, 50))
-    while (pending > 0 && Date.now() < deadline)
+    while ((pending > 0 || upkeep) && Date.now() < deadline)
     db?.close()
     db = null
   }

@@ -81,7 +81,9 @@ export function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer
       if (size > maxBytes) {
         aborted = true
         const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MB` : `${Math.round(maxBytes / 1024)} KB`
-        reject(new Error(`Corpo da requisição excedeu o limite permitido (${limitLabel}).`))
+        const err: NodeJS.ErrnoException = new Error(`Corpo da requisição excedeu o limite permitido (${limitLabel}).`)
+        err.code = 'BODY_TOO_LARGE' // distingue do stream interrompido, que é transitório
+        reject(err)
         req.destroy()
         return
       }

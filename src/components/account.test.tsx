@@ -483,4 +483,20 @@ describe('recoverAutosave', () => {
     expect(await recover(retitled('Outro'), 101)).toBe(boot)
     expect(await recover({ ...retitled('Outro'), seed: 'outra' }, 101, 'map-root')).toBe(boot)
   })
+
+  it('devolve o boot sem mexer quando o fmc.account.unsent está truncado ou o registro é inválido', async () => {
+    const data = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    }
+    saveAutosave(storage, retitled('Depois'), true, 101, 'map-child')
+    noteUnsent({ ...link, rev: 2, dirty: true }, storage)
+    data.set('fmc.account.unsent', '{"itemId":"map-item","userId"') // escrita cortada pela cota do localStorage
+    expect(await recoverAutosave(boot, link, store, storage)).toBe(boot)
+    data.set('fmc.account.unsent', JSON.stringify({ userId: user.id, itemId: 'map-item', rev: 2, savedAt: 101 }))
+    const badStore = { all: async () => [{ ...record, doc: {} as unknown as LocalRecord['doc'] }] } as unknown as DocStore
+    expect(await recoverAutosave(boot, link, badStore, storage)).toBe(boot)
+  })
 })

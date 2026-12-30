@@ -48,11 +48,21 @@ export function noteUnsent(item: BoundItem | null, storage: KV | null): void {
 export async function recoverAutosave(boot: AccountBoot, link: AccountLink, store: DocStore, storage: KV | null): Promise<AccountBoot> {
   const saved = storage && loadAutosave(storage)
   if (!boot.opened || saved?.kind !== 'ok' || !saved.mapId || saved.savedAt === null) return boot
-  const note = JSON.parse(storage!.getItem(UNSENT) ?? 'null')
-  if (note?.itemId !== link.itemId || note.userId !== link.userId || note.savedAt !== saved.savedAt) return boot
+  let note: { itemId?: string; userId?: string; savedAt?: number | null; rev?: number } | null
+  try {
+    note = JSON.parse(storage!.getItem(UNSENT) ?? 'null')
+  } catch {
+    return boot // valor truncado no localStorage
+  }
+  if (note?.itemId !== link.itemId || note.userId !== link.userId || note.savedAt !== saved.savedAt || typeof note.rev !== 'number') return boot
   const record = (await store.all(link.userId)).find((r) => r.itemId === link.itemId)
   if (!record || saved.savedAt <= record.savedAt) return boot
-  const tree = parseMapDoc(record.doc)
+  let tree: ReturnType<typeof parseMapDoc>
+  try {
+    tree = parseMapDoc(record.doc)
+  } catch {
+    return boot // registro inválido no IndexedDB
+  }
   if (!Object.hasOwn(tree.nodes, saved.mapId)) return boot
   const node = tree.nodes[saved.mapId]
   if (!matchesWorldIdentity(node.world, saved.world) || sameWorld(node.world, saved.world)) return boot
