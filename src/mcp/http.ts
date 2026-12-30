@@ -160,6 +160,8 @@ function rpcError(res: ServerResponse, status: number, message: string, headers?
   sendJson(res, status, { jsonrpc: '2.0', error: { code: -32000, message }, id: null }, headers)
 }
 
+/** Streams SSE de longa duração: só acabam com o processo, então o reinício não espera por eles. */
+const STREAM_URL = /^\/(mcp|mcp-live\/[^/?]+\/events)(\?|$)/
 const LIVE_PATH = /^\/mcp-live\/([A-Za-z0-9_-]{16,64})(\/[a-z]+)$/
 
 export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
@@ -339,7 +341,7 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
 
   let pending = 0
   const server = http.createServer((req, res) => {
-    if (req.method === 'POST') {
+    if (req.method !== 'GET' || !STREAM_URL.test(req.url ?? '')) {
       pending++
       res.once('close', () => pending--)
     }
@@ -367,7 +369,7 @@ export function createHttpApp(cfg: HttpConfig, now: () => number = Date.now) {
     await Promise.all([...entries].map(dispose))
   }
 
-  /** Para de aceitar conexões e espera as chamadas em andamento (os GET são streams que só acabam com o processo). */
+  /** Para de aceitar conexões e espera as requisições em andamento, menos os streams SSE. */
   async function drain(maxMs: number): Promise<void> {
     net.Server.prototype.close.call(server) // o close() do http derrubaria conexões que ainda não enviaram a chamada
     const deadline = Date.now() + maxMs
@@ -393,7 +395,7 @@ async function main(): Promise<void> {
   process.once('SIGTERM', shutdown)
   if (cfg.stateDir) await app.restoreSessions(cfg.stateDir)
   // Com fablemap-mcp.socket, a porta é do systemd (descritor 3): num reinício, as conexões esperam na fila em vez de falhar.
-  app.server.listen(process.env.LISTEN_FDS ? { fd: 3 } : { port: cfg.port, host: '127.0.0.1' }, () => {
+  app.server.listen(Number(process.env.LISTEN_FDS) > 0 ? { fd: 3 } : { port: cfg.port, host: '127.0.0.1' }, () => {
     console.error(`[fantasy-map-creator-http] ouvindo em ${JSON.stringify(app.server.address())} (público: ${cfg.publicUrl})`)
   })
 }
