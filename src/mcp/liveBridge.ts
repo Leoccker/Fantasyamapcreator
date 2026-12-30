@@ -19,11 +19,11 @@ import { matchesWorldIdentity } from '../core/submapTree'
 import { parseWorld, parseWorldObject, serializeWorld, serializeWorldKeys, toSerializable } from '../core/world'
 import { LAYERS } from '../render/draw'
 import { instanceFile, LIVE_REGISTRY_DIR, readInstance, type LiveInstance } from './liveRegistry'
+import { readJsonBody, sendJson } from './net'
 import { BROWSER_REPLACE_REASONS, type MapSession, type SessionChangeEvent, type SessionExternalMeta } from './session'
 
 export const DEFAULT_LIVE_PORT = 4175
 export const DEFAULT_APP_URL = 'http://localhost:5173'
-const MAX_BODY_BYTES = 20 * 1024 * 1024 // 20 MB safety cap for huge maps + custom icons
 const MAX_VIEW_BODY_BYTES = 64 * 1024 // 64 KB cap for selection/layers updates
 const MAX_VIEW_CLIENTS = 16
 const HEARTBEAT_MS = 25_000
@@ -90,46 +90,9 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb)
 }
 
-export function sendJson(res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}): void {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
-  res.end(JSON.stringify(data))
-}
-
 function buildConnectUrl(appUrl: string, bridgeUrl: string, token: string): string {
   const base = appUrl.replace(/\/+$/, '')
   return `${base}/?mcp=${encodeURIComponent(bridgeUrl)}&token=${encodeURIComponent(token)}`
-}
-
-export function readJsonBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let aborted = false
-    req.on('data', (chunk: Buffer) => {
-      if (aborted) return
-      size += chunk.length
-      if (size > maxBytes) {
-        aborted = true
-        const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MB` : `${Math.round(maxBytes / 1024)} KB`
-        reject(new Error(`Corpo da requisição excedeu o limite permitido (${limitLabel}).`))
-        req.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      if (aborted) return
-      try {
-        const text = Buffer.concat(chunks).toString('utf8')
-        resolve(text ? JSON.parse(text) : {})
-      } catch {
-        reject(new Error('JSON inválido no corpo da requisição.'))
-      }
-    })
-    req.on('error', (err) => {
-      if (!aborted) reject(err)
-    })
-  })
 }
 
 /** O editor é um cliente não confiável no modo hospedado: ids e recortes são validados aqui. */

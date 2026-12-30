@@ -53,7 +53,7 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 
 `dist-mcp/http.js` (gerado por `npm run mcp:build`) serve o MCP via **Streamable HTTP** em `/mcp` para visitantes anônimos, mais o live-preview de cada sessão em `/mcp-live/<chave>/…`, escutando só em `127.0.0.1` atrás do Caddy. O modo stdio local não muda.
 
-- **Isolamento:** cada conexão MCP ganha a sua própria sessão de mapa (memória apenas). Não há acesso a disco: `load_world`/`save_world` trocam JSON inline, e os parâmetros `filePath`/`outputPath` não existem nesse modo.
+- **Isolamento:** cada conexão MCP ganha a sua própria sessão de mapa (memória apenas), sem login e sem ligação com as [contas opcionais](#contas-e-meus-mapas-opcional) do editor. Não há acesso a disco: `load_world`/`save_world` trocam JSON inline, e os parâmetros `filePath`/`outputPath` não existem nesse modo.
 - **Limites** (variáveis de ambiente na unit do systemd): 30 sessões no total, 3 por IP (IPv6 agrupado por /64), 10 sessões novas/min por IP, 30 min ociosa, 60 chamadas de ferramenta/min por sessão e 120 por IP, 600 requisições HTTP/min por IP, corpo de até 64 KB antes de existir sessão, render até 2048 px, desfazer até 10 passos por mapa, 10 mapas (raiz + submapas) por sessão (`MAP_MCP_MAX_MAPS`). Operações pesadas (gerar, criar submapa, importar SVG, regenerar, renderizar) rodam uma por vez numa fila global; com mais de 8 na espera, a chamada falha com "servidor ocupado".
 - **Live-preview:** `live_preview` (`start` ou `status`) só retorna `connectUrl` (`https://fablemap.app/?mcp=/mcp-live/…&token=…`). Em produção o editor só aceita bridges do mesmo domínio e pede confirmação antes de conectar por link, já que o mapa aberto passa a ser compartilhado com a sessão.
 - **Reinício do serviço:** `systemctl restart` não derruba ninguém. O servidor termina as chamadas em andamento (até 20 s), grava as sessões em `/run/fablemap-mcp` (RAM, só do serviço) e as recarrega ao voltar, com os mesmos ids, links e tokens; as chamadas que chegam nesse meio-tempo esperam na porta, que fica aberta no systemd (`fablemap-mcp.socket`). O histórico de desfazer não é guardado, e uma queda abrupta (falta de memória, `kill -9`) ou um `systemctl stop` ainda perde as sessões.
@@ -61,9 +61,9 @@ Exemplo para **Claude Desktop**, **Cursor**, **Antigravity** ou qualquer cliente
 
 ### Deploy
 
-Todo push na `main` publica o site e o MCP ([deploy.yml](../../.github/workflows/deploy.yml)): roda os testes, compila, envia por SSH e reinicia o MCP só se ele ou as dependências mudaram. Se algo falhar, a execução fica vermelha na aba Actions. Para voltar a uma versão anterior, use "Re-run all jobs" na execução dela.
+Todo push na `main` publica o site, o MCP e o serviço de contas ([deploy.yml](../../.github/workflows/deploy.yml)): roda os testes, compila, envia por SSH e reinicia cada serviço só se ele ou as dependências mudaram. Se algo falhar, a execução fica vermelha na aba Actions. Para voltar a uma versão anterior, use "Re-run all jobs" na execução dela.
 
-`deploy/Caddyfile`, `deploy/fablemap-mcp.service` e `deploy/fablemap-mcp.socket` **não** são publicados sozinhos: aplique as mudanças deles à mão. Se o Caddy da VPS também serve outros sites, edite o `/etc/caddy/Caddyfile` em vez de copiar por cima.
+Os arquivos de `deploy/` **não** são publicados sozinhos: aplique as mudanças deles à mão. O `deploy/Caddyfile` é um modelo: a VPS também serve outro site, então edite o `/etc/caddy/Caddyfile` em vez de copiar por cima.
 
 Preparar a VPS (uma vez; Debian/Ubuntu com Node 20+, Caddy e rsync):
 
@@ -88,6 +88,103 @@ caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 ```
 
 No Claude, adicione o conector com a URL `https://fablemap.app/mcp` (sem autenticação).
+
+### Contas e "Meus mapas" (opcional)
+
+`dist-mcp/accounts.js` (de `src/accounts/`) é um serviço separado do MCP: outro usuário do sistema, outro disco, socket Unix que só o Caddy alcança. Ele atende `/api/*` e guarda contas e mapas num SQLite em `/var/lib/private/fablemap-accounts`. O MCP continua anônimo: não recebe o cookie da conta e nada do que passa por ele é gravado em disco. Precisa do Node 24+.
+
+Enquanto a unit não existir na VPS, o deploy ignora as contas e o editor funciona sem elas, como antes.
+
+#### 1. Google (entrar com Google)
+
+1. Em <https://console.cloud.google.com>, crie um projeto e abra **Google Auth Platform**. Preencha nome do app, e-mail de suporte e contato, com público **Externo**.
+2. Em **Branding**, cadastre primeiro o domínio autorizado `fablemap.app`; depois a página inicial `https://fablemap.app` e a política de privacidade `https://fablemap.app/privacidade.html`.
+3. Em **Data Access**, deixe só `openid` e `email`.
+4. Em **Clients**, crie um cliente **Web application** com a URL de redirecionamento exata `https://fablemap.app/api/auth/google/callback`. Para testar na sua máquina, crie outro projeto e outro cliente com `http://localhost:5173/api/auth/google/callback`.
+5. Guarde o **Client secret** na hora: ele só aparece uma vez.
+6. Em **Audience**, clique em **Publish app**.
+
+Sem a verificação de marca, a tela do Google mostra só o domínio. Um cliente sem uso por 6 meses é apagado (o Google avisa por e-mail antes).
+
+#### 2. Resend (entrar por link no e-mail)
+
+1. Crie a conta em <https://resend.com>. Em **Domains**, adicione `mail.fablemap.app` (o remetente padrão é `entrar@mail.fablemap.app`; para outro, defina `FABLEMAP_MAIL_FROM` na unit) na região São Paulo.
+2. No DNS, crie os registros **exatamente como o painel mostrar**. O formato esperado:
+
+   | Tipo | Nome | Valor |
+   |---|---|---|
+   | MX (prioridade 10) | `send.mail` | `feedback-smtp.<região>.amazonses.com` |
+   | TXT | `send.mail` | `v=spf1 include:amazonses.com ~all` |
+   | TXT | `resend._domainkey.mail` | a chave longa do painel |
+   | TXT (se ainda não houver) | `_dmarc` | `v=DMARC1; p=none;` |
+
+   Na Cloudflare, use "DNS only". A verificação leva de minutos a 72 horas.
+3. **Não** ative "Click tracking" nem "Open tracking": o link de acesso passaria por um redirecionador.
+4. Em **API Keys**, crie uma chave **Sending access** restrita a esse domínio.
+
+O plano grátis envia 100 e-mails por dia; o serviço para em 90.
+
+#### 3. Ligar na VPS
+
+Nesta ordem, cada passo é inofensivo para quem já usa o site. Antes do merge, troque `CONTATO_A_DEFINIR` em `public/privacidade.html` pelo contato real. Depois que o deploy da `main` terminar, como root (bash):
+
+```bash
+# segredos: digitados no prompt, não ficam no histórico; Enter vazio desliga aquele método, mas os três arquivos precisam existir
+install -d -m 700 /etc/fablemap
+for f in google_client_id google_client_secret resend_api_key; do
+  read -rsp "$f: " v; echo; (umask 077; printf %s "$v" > "/etc/fablemap/$f"); unset v
+done
+
+# o deploy passa a poder reiniciar também este serviço
+echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart fablemap-accounts' > /etc/sudoers.d/fablemap-accounts
+chmod 440 /etc/sudoers.d/fablemap-accounts && visudo -cf /etc/sudoers.d/fablemap-accounts
+
+# com deploy/fablemap-accounts.service e deploy/fablemap-accounts.socket copiados para /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now fablemap-accounts.socket
+curl --unix-socket /run/fablemap-accounts.sock http://localhost/api/me   # {"enabled":true,…}; se não, journalctl -u fablemap-accounts
+
+# Caddy: à mão, copie de deploy/Caddyfile o bloco @api e as linhas header_up/header_down do @mcp
+cp /etc/caddy/Caddyfile /root/Caddyfile.antes-das-contas
+nano /etc/caddy/Caddyfile
+caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+curl https://fablemap.app/api/me
+
+# por último: a partir daqui o deploy reinicia as contas quando elas mudam e confere /api/me
+systemctl enable fablemap-accounts
+```
+
+Teste os dois jeitos de entrar no site. Para trocar um segredo, grave o arquivo de novo e rode `systemctl restart fablemap-accounts`.
+
+**Desligar**, ou antes de voltar para uma versão sem contas: `systemctl disable --now fablemap-accounts.socket fablemap-accounts`. O banco e os backups ficam no lugar, sem expirar; se for para sempre, apague `/var/lib/private/fablemap-accounts`.
+
+#### Restaurar um backup
+
+O serviço faz uma cópia por dia em `backups/` e guarda as 7 mais novas (o dia do nome é em UTC), no mesmo disco: elas protegem contra erro, não contra a perda da VPS. Como root:
+
+```bash
+systemctl stop fablemap-accounts.socket fablemap-accounts
+cd /var/lib/private/fablemap-accounts && ls backups
+dia=AAAA-MM-DD   # o dia escolhido
+antes="antes-$(date +%Y%m%d-%H%M%S)"
+cp "backups/$dia.db" novo.db && chown --reference=. novo.db && chmod 600 novo.db \
+  && mkdir "$antes" && find . -maxdepth 1 -name 'accounts.db*' -exec mv -t "$antes" {} + \
+  && mv novo.db accounts.db && systemctl start fablemap-accounts.socket
+curl --unix-socket /run/fablemap-accounts.sock http://localhost/api/me
+```
+
+Contas excluídas depois daquele dia voltam junto: exclua-as de novo. Se um passo falhar, os seguintes não rodam e o serviço continua parado: resolva e repita. Quando estiver tudo certo, apague as pastas `antes-*`, que também guardam dados pessoais.
+
+Se o banco não abrir, ou sumir havendo backups, o serviço registra o motivo (`journalctl -u fablemap-accounts`), encerra e tenta de novo a cada 2 s, sem apagar nem recriar o arquivo.
+
+#### Desenvolvimento local
+
+```bash
+npm run mcp:build && mkdir -p .dev-accounts
+STATE_DIRECTORY=.dev-accounts FABLEMAP_PUBLIC_URL=http://localhost:5173 FABLEMAP_DEV_MAIL=console npm run accounts:start
+npm run dev   # em outro terminal; o Vite repassa /api para 127.0.0.1:8788
+```
+
+O link de acesso aparece no terminal em vez de ir por e-mail. Para testar o Google, crie `google_client_id` e `google_client_secret` em `.dev-accounts/` (ignorada pelo Git) e acrescente `CREDENTIALS_DIRECTORY=.dev-accounts`.
 
 ## Ferramentas disponíveis (30)
 

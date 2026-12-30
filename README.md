@@ -15,6 +15,7 @@ Editor web para criar mapas de fantasia em múltiplos estilos visuais (pergaminh
 - **Barra lateral** ocultável pela flecha no canto dela, no mapa e nas cidades.
 - **Importar SVG** como contorno da terra.
 - **Exportar** em PNG, SVG ou `.json` (reabre no editor); salvamento automático no navegador.
+- **Conta opcional** (Google ou link por e-mail): guarda até 50 mapas no servidor, com os submapas, na lista "Meus mapas". Sem conta, o editor funciona por inteiro e os mapas ficam só no navegador.
 - **Desfazer/refazer** (`Ctrl+Z` / `Ctrl+Shift+Z` ou `Ctrl+Y`).
 - **Servidor MCP** para IAs criarem e editarem mapas, com sincronização ao vivo no navegador — veja [src/mcp/README.md](src/mcp/README.md).
 
@@ -52,8 +53,9 @@ npm run dev        # abre em http://localhost:5173
 | `npm run preview` | Serve o build de produção localmente |
 | `npm test` | Roda os testes (Vitest) |
 | `npm run typecheck` | Só a verificação de tipos |
-| `npm run mcp:build` | Gera o servidor MCP em `dist-mcp/` |
+| `npm run mcp:build` | Gera o servidor MCP e o serviço de contas em `dist-mcp/` |
 | `npm run mcp:start` | Inicia o servidor MCP |
+| `npm run accounts:start` | Inicia o serviço de contas ([como usar](src/mcp/README.md#desenvolvimento-local)) |
 
 ## Estrutura
 
@@ -63,6 +65,7 @@ src/
   render/      desenho em canvas, exportação SVG/PNG, vista e zoom
   components/  interface React (painéis, barra superior, gestos)
   mcp/         servidor MCP e ponte de live-preview
+  accounts/    serviço de contas e "Meus mapas" (opcional)
 ```
 
 ## Tecnologias

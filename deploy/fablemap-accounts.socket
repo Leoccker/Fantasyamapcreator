@@ -1,0 +1,11 @@
+# /etc/systemd/system/fablemap-accounts.socket — só o Caddy (grupo caddy) conecta: o processo do MCP não alcança as contas nem forja X-Forwarded-For.
+[Unit]
+Description=Socket das contas do Fablemap
+
+[Socket]
+ListenStream=/run/fablemap-accounts.sock
+SocketGroup=caddy
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

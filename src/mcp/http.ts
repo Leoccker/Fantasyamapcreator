@@ -8,7 +8,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
-import { readJsonBody, sendJson, type LiveBridge } from './liveBridge'
+import type { LiveBridge } from './liveBridge'
+import { clientIp, createQueue, minuteWindow, readJsonBody, sendJson } from './net'
 import { createMapMcpServer } from './server'
 import { MapSession, type SessionSnapshot } from './session'
 
@@ -61,69 +62,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): HttpConfig 
   }
 }
 
-/**
- * Fila global: uma operação pesada por vez no processo inteiro.
- * shortcut: CPU síncrona não é preemptiva (um generate_world trava o event loop); mover para worker_threads se o lag p95 passar de ~1 s.
- */
-export function createQueue(maxWaiting: number): <T>(fn: () => Promise<T>) => Promise<T> {
-  let busy = false
-  const waiters: (() => void)[] = []
-  return async function run<T>(fn: () => Promise<T>): Promise<T> {
-    if (busy) {
-      if (waiters.length >= maxWaiting) throw new Error('Servidor ocupado; tente novamente em instantes.')
-      await new Promise<void>((resolve) => waiters.push(resolve)) // a vaga é repassada direto: `busy` continua true
-    } else {
-      busy = true
-    }
-    try {
-      return await fn()
-    } finally {
-      const next = waiters.shift()
-      if (next) next()
-      else busy = false
-    }
-  }
-}
-
 type Window = ReturnType<typeof minuteWindow>
-
-/** Janela deslizante de 1 minuto. */
-function minuteWindow(limit: number, now: () => number) {
-  const hits: number[] = []
-  const prune = () => {
-    const cutoff = now() - 60_000
-    while (hits.length && hits[0] <= cutoff) hits.shift()
-  }
-  return {
-    full: () => (prune(), hits.length >= limit),
-    hit: () => void hits.push(now()),
-    idle: () => (prune(), hits.length === 0),
-  }
-}
-
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-
-/** Agrupa IPv6 pelo /64 (um cliente costuma ter o /64 inteiro); IPv4 e IPv4-mapeado ficam como estão. */
-export function ipKey(ip: string): string {
-  const addr = ip.split('%')[0]
-  if (!addr.includes(':')) return addr
-  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(addr)) return addr.slice(7)
-  const [head, tail] = addr.split('::')
-  const h = head ? head.split(':') : []
-  const t = tail !== undefined && tail !== '' ? tail.split(':') : []
-  const groups = [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t]
-  return `${groups.slice(0, 4).map((g) => parseInt(g || '0', 16).toString(16)).join(':')}::/64`
-}
-
-/** IP do visitante: X-Forwarded-For só vale quando a conexão vem do Caddy local (ele sobrescreve o cabeçalho). */
-export function clientIp(req: IncomingMessage): string {
-  const peer = req.socket.remoteAddress ?? ''
-  const xff = req.headers['x-forwarded-for']
-  if (LOOPBACK.has(peer) && typeof xff === 'string' && xff.trim()) {
-    return ipKey(xff.split(',').pop()!.trim())
-  }
-  return ipKey(peer)
-}
 
 interface Entry {
   id?: string

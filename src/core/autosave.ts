@@ -6,7 +6,7 @@ import { parseWorld, serializeWorld, type World } from './world'
 export type KV = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 export const KEY = 'fmc.autosave'
-/** { edited, savedAt }: whether the map holds hand edits (incl. sculpting, which leaves no other trace). */
+/** { edited, savedAt, mapId }: whether the map holds hand edits (incl. sculpting, which leaves no other trace), and its tree node. */
 export const META = 'fmc.autosave.meta'
 /** A save that couldn't be loaded (corrupt or from a newer version) is copied here, never thrown away. */
 export const BACKUP = 'fmc.autosave.backup'
@@ -17,19 +17,28 @@ const isQuota = (e: unknown) =>
   e instanceof Error && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED')
 
 /** Writes the map. Never throws; a failed write leaves the previous save in place. */
-export function saveAutosave(s: KV, w: World, edited: boolean, now: number): SaveResult {
+export function saveAutosave(s: KV, w: World, edited: boolean, now: number, mapId?: string): SaveResult {
   try {
     s.setItem(KEY, serializeWorld(w))
-    s.setItem(META, JSON.stringify({ edited, savedAt: now }))
+    s.setItem(META, JSON.stringify({ edited, savedAt: now, mapId }))
     return { ok: true }
   } catch (e) {
     return { ok: false, reason: isQuota(e) ? 'quota' : 'error' }
   }
 }
 
+/** When the stored map was saved, without reading the map itself. */
+export function autosavedAt(s: KV): number | null {
+  try {
+    return JSON.parse(s.getItem(META) ?? 'null')?.savedAt ?? null
+  } catch {
+    return null
+  }
+}
+
 export type LoadResult =
   | { kind: 'none' }
-  | { kind: 'ok'; world: World; edited: boolean; savedAt: number | null }
+  | { kind: 'ok'; world: World; edited: boolean; savedAt: number | null; mapId?: string }
   | { kind: 'bad'; reason: string; backedUp: boolean }
 
 export function loadAutosave(s: KV): LoadResult {
@@ -45,14 +54,16 @@ export function loadAutosave(s: KV): LoadResult {
     // Missing or broken meta: assume edited, so regenerating still asks before discarding the map.
     let edited = true
     let savedAt: number | null = null
+    let mapId: string | undefined
     try {
       const m = JSON.parse(s.getItem(META) ?? 'null')
       if (typeof m?.edited === 'boolean') edited = m.edited
       if (typeof m?.savedAt === 'number' && Number.isFinite(m.savedAt)) savedAt = m.savedAt
+      if (typeof m?.mapId === 'string') mapId = m.mapId
     } catch {
       // keep the safe defaults
     }
-    return { kind: 'ok', world, edited, savedAt }
+    return { kind: 'ok', world, edited, savedAt, ...(mapId ? { mapId } : {}) }
   } catch (e) {
     // Keep the unreadable save (it may be from a newer version of the app). Writing the same copy twice is
     // harmless, so React StrictMode running this twice gives the same answer.
@@ -89,7 +100,7 @@ export function hasBackup(s: KV): boolean {
 
 export interface Autosaver {
   /** Saves `w` after `delayMs` of quiet; a newer request replaces a pending one. */
-  request(w: World, edited: boolean): void
+  request(w: World, edited: boolean, mapId?: string): void
   /** Saves a pending request now (page hidden or closing). */
   flush(): void
   /** Cancels a pending save, removes everything stored, and resumes saving (also after disable()). */
@@ -99,8 +110,9 @@ export interface Autosaver {
 }
 
 export function createAutosaver(s: KV | null, onResult: (r: SaveResult) => void, now: () => number, delayMs = 1000): Autosaver {
-  let pending: { w: World; edited: boolean } | null = null
-  let lastSaved: { w: World; edited: boolean } | null = null
+  type Job = { w: World; edited: boolean; mapId?: string }
+  let pending: Job | null = null
+  let lastSaved: Job | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let disabled = !s
 
@@ -110,16 +122,16 @@ export function createAutosaver(s: KV | null, onResult: (r: SaveResult) => void,
     if (!pending || disabled || !s) return
     const job = pending
     pending = null
-    const r = saveAutosave(s, job.w, job.edited, now())
+    const r = saveAutosave(s, job.w, job.edited, now(), job.mapId)
     if (r.ok) lastSaved = job
     onResult(r)
   }
 
   return {
-    request(w, edited) {
+    request(w, edited, mapId) {
       if (disabled) return
-      if (lastSaved && lastSaved.w === w && lastSaved.edited === edited) return // already stored
-      pending = { w, edited }
+      if (lastSaved && lastSaved.w === w && lastSaved.edited === edited && lastSaved.mapId === mapId) return // already stored
+      pending = { w, edited, mapId }
       clearTimeout(timer)
       timer = setTimeout(flush, delayMs)
     },

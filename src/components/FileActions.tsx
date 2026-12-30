@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import type { SaveResult } from '../core/autosave'
+import { closeMenu } from './dom'
 
 export interface FileActionsProps {
   onExportPng(): void
@@ -51,6 +52,8 @@ export interface AutosaveProps {
     failing: SaveResult | null
     /** An unreadable older save is being kept aside. */
     backup: boolean
+    /** Logged in: the maps are also kept in the account. */
+    account?: boolean
   }
   onClearSaved(): void
 }
@@ -77,9 +80,16 @@ export function AutosaveInfo({ autosave, onClearSaved }: AutosaveProps) {
             <>
               <p className="hint">
                 O mapa, com suas notas, é salvo sozinho neste navegador.
+                {autosave.account && ' Você está na sua conta: “Apagar dados salvos” limpa só este navegador, os mapas da conta continuam nela.'}
                 {autosave.backup && ' Há também uma cópia de um autosave antigo que não pôde ser aberto.'}
               </p>
-              <button type="button" onClick={onClearSaved}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  closeMenu(e.currentTarget) // it may ask first, in a strip this menu would cover
+                  onClearSaved()
+                }}
+              >
                 Apagar dados salvos
               </button>
             </>

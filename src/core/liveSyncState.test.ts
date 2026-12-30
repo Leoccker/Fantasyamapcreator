@@ -12,6 +12,7 @@ import {
   discardQueued,
   markApplied,
   pauseSync,
+  planTreeReplace,
   planTreeSync,
   queuePush,
   resumeSync,
@@ -354,6 +355,16 @@ function confirmed(rev: number, w = world): LiveSyncState {
 }
 const states = () => new Map([['root', confirmed(2)], ['a', confirmed(3, child)]])
 const none = new Set<string>()
+
+describe('planTreeReplace', () => {
+  it('com a mesma raiz, exclui no servidor os mapas que saíram; raiz nova ele já troca inteira', () => {
+    const { a: _, ...nodes } = local.nodes
+    expect(planTreeReplace(states(), { ...local, nodes, activeId: 'root' })).toEqual(['a'])
+    expect(planTreeReplace(states(), local)).toEqual([])
+    expect(planTreeReplace(new Map([['other', confirmed(2)]]), local)).toBeNull()
+    expect(planTreeReplace(new Map([['root', createLiveSyncState()]]), local)).toBeNull() // o servidor nunca a teve
+  })
+})
 
 describe('planTreeSync', () => {
   it('envia tudo para um servidor vazio', () => {

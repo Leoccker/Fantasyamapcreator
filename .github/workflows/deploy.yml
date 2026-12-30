@@ -63,15 +63,31 @@ jobs:
             [ "$version" = "$(cat .running 2>/dev/null)" ] || {
               sudo -n /usr/bin/systemctl restart fablemap-mcp
               echo "$version" > .running
-            }'
+            }
+            # Accounts are optional: left alone until the unit is enabled on the server, or when this version has none.
+            if [ -f dist-mcp/accounts.js ] && systemctl is-enabled --quiet fablemap-accounts 2>/dev/null; then
+              version=$(cat dist-mcp/accounts.js package-lock.json | sha256sum)
+              if [ "$version" = "$(cat .running-accounts 2>/dev/null)" ]; then
+                :
+              elif sudo -n -l /usr/bin/systemctl restart fablemap-accounts >/dev/null 2>&1; then
+                sudo -n /usr/bin/systemctl restart fablemap-accounts
+                echo "$version" > .running-accounts
+              else
+                echo "::warning::fablemap-accounts still runs the old code: its sudoers line is missing (see src/mcp/README.md)."
+              fi
+            fi'
 
       - name: Publish the site
         # new files go live together at the end, and the old ones are removed only after that
         run: rsync -rpc --chmod=D755,F644 --delay-updates --delete-delay dist/ fablemap.app:/var/www/fablemap/
 
-      - name: Check that both are up
+      - name: Check that everything is up
         run: |
           curl -fsS --retry 5 https://fablemap.app/ | cmp - dist/index.html
           # a request without a session is refused with 400 by the server itself; Caddy answers 502 if it is down
           code=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' https://fablemap.app/mcp)
           [ "$code" = 400 ] || { echo "/mcp answered $code"; exit 1; }
+          if ssh fablemap.app '[ -f /opt/fablemap/dist-mcp/accounts.js ] && systemctl is-enabled --quiet fablemap-accounts 2>/dev/null'; then
+            # without the /api route in the Caddyfile this address answers 200 with index.html
+            curl -fsS --retry 5 --max-time 30 https://fablemap.app/api/me | grep -q '"enabled":true' || { echo "/api/me did not answer, or accounts are off"; exit 1; }
+          fi

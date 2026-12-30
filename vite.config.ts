@@ -23,6 +23,8 @@ function mcpLiveDiscoveryPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), mcpLiveDiscoveryPlugin()],
+  // contas (opcional): `npm run accounts:start`; sem ele, /api falha e o editor segue sem conta
+  server: { proxy: { '/api/': 'http://127.0.0.1:8788' } },
   // gerar mundos grandes passa dos 5 s padrão numa máquina ocupada ou no CI
   test: { environment: 'node', testTimeout: 30_000 },
 })
