@@ -126,7 +126,7 @@ O plano grátis envia 100 e-mails por dia; o serviço para em 90.
 
 #### 3. Ligar na VPS
 
-Nesta ordem, cada passo é inofensivo para quem já usa o site. Antes do merge, troque `CONTATO_A_DEFINIR` em `public/privacidade.html` pelo contato real. Depois que o deploy da `main` terminar, como root (bash):
+Nesta ordem, cada passo é inofensivo para quem já usa o site. Depois que o deploy da `main` terminar, como root (bash):
 
 ```bash
 # segredos: digitados no prompt, não ficam no histórico; Enter vazio desliga aquele método, mas os três arquivos precisam existir
